@@ -45,9 +45,21 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="linux"))
+    assert system_prompt() == system_prompt(platform="linux")
+    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"), system_prompt(platform="linux"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
+
+
+@pytest.mark.parametrize(
+    ("sys_platform", "expected"),
+    [("darwin", "macos"), ("win32", "windows"), ("linux", "linux"), ("freebsd14", "macos")],
+)
+def test_local_platform_names_the_brains_own_os(monkeypatch, sys_platform, expected):
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform=sys_platform))
+    assert platforms.local_platform() == expected
+    assert platforms.resolve_platform(None) == expected
 
 
 def test_session_create_reads_the_platform(monkeypatch):
