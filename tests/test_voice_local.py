@@ -678,7 +678,9 @@ def test_stt_backends_reject_non_json_200_responses(monkeypatch):
     try:
         for backend in (
             stt_mod.OpenAITranscription("gpt-4o-mini-transcribe", api_key="k", base_url="https://api.openai.com/v1"),
-            stt_mod.GeminiTranscription("gemini-3.5-flash-lite", api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta"),
+            stt_mod.GeminiTranscription(
+                "gemini-3.5-flash-lite", api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta"
+            ),
             stt_mod.DeepSeekTranscription(api_key="k", base_url="https://api.deepseek.com"),
         ):
             with pytest.raises(RuntimeError, match="invalid JSON"):
