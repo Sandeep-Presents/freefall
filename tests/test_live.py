@@ -547,6 +547,36 @@ def test_live_voice_reaches_the_client_only_when_it_asked_for_it(data, voiced):
     assert voice == ([3] if voiced else [])
 
 
+@pytest.mark.parametrize("complete_after_interrupt", [False, True])
+def test_live_interruption_discards_the_unfinished_reply(complete_after_interrupt):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            await agent._on_event(LiveEvent("transcript_out", text="I was going to "))
+            await agent._on_event(LiveEvent("interrupted"))
+            # OpenAI follows cancellation with turn_complete. Gemini can send the next reply first.
+            if complete_after_interrupt:
+                await agent._on_event(LiveEvent("turn_complete"))
+            await agent._on_event(LiveEvent("transcript_out", text="Okay, "))
+            await agent._on_event(LiveEvent("transcript_out", text="I stopped."))
+            await agent._on_event(LiveEvent("turn_complete"))
+        finally:
+            await s.close()
+        return agent, [json.loads(c.args[0]) for c in s.ws.send.await_args_list]
+
+    agent, events = asyncio.run(run())
+    assert [(e["type"], e["data"]) for e in events] == [
+        ("live.transcript", {"role": "agent", "text": "I was going to ", "final": False}),
+        ("live.activity", {"who": "agent", "active": False, "interrupted": True}),
+        ("live.transcript", {"role": "agent", "text": "Okay, ", "final": False}),
+        ("live.transcript", {"role": "agent", "text": "Okay, I stopped.", "final": False}),
+        ("live.transcript", {"role": "agent", "text": "Okay, I stopped.", "final": True}),
+    ]
+    assert agent.metrics.interrupts == 1
+    assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Okay, I stopped."]
+
+
 def test_scripted_models_need_dry_run_or_a_declared_target_app():
     async def run():
         s, _ = local_session()
