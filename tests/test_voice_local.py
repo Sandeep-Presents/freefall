@@ -663,3 +663,25 @@ def test_cli_flags_exist():
         ["doctor", "--stt", "whisper-local"],
     ):
         assert build_parser().parse_args(argv).stt_language in {"es", "fr", None}
+
+
+def test_stt_backends_reject_non_json_200_responses(monkeypatch):
+    import httpx
+    from freefall.audio import stt as stt_mod
+    from freefall.providers import _http
+
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, text="<html>bad gateway</html>"))
+    client = httpx.AsyncClient(transport=transport)
+    monkeypatch.setattr(_http, "client", lambda base_url="": client)
+    monkeypatch.setattr(stt_mod, "client", lambda base_url="": client)
+    pcm = b"\x00\x00" * 160
+    try:
+        for backend in (
+            stt_mod.OpenAITranscription("gpt-4o-mini-transcribe", api_key="k", base_url="https://api.openai.com/v1"),
+            stt_mod.GeminiTranscription("gemini-3.5-flash-lite", api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta"),
+            stt_mod.DeepSeekTranscription(api_key="k", base_url="https://api.deepseek.com"),
+        ):
+            with pytest.raises(RuntimeError, match="invalid JSON"):
+                asyncio.run(backend.transcribe(pcm, 16000))
+    finally:
+        asyncio.run(client.aclose())
