@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .private_fs import ensure_private_dir, restrict_file_to_owner
 
 
 class Telemetry:
@@ -30,9 +31,10 @@ class Telemetry:
             d = Path(runs_dir)
             # Typed text lands here: a new runs dir and every log are owner-only.
             # An existing dir keeps the mode its owner gave it.
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            ensure_private_dir(d)
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            restrict_file_to_owner(self.path)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
 
     def event(self, type_: str, **fields: Any) -> None:
