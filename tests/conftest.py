@@ -60,12 +60,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
     # tests/test_firstrun.py
     "tests/test_firstrun.py::test_cli_live_without_a_terminal_aborts_cleanly": "Windows refuses live input earlier, with its own message about the Esc hooks",
-    # tests/test_guide.py
-    "tests/test_guide.py::test_confirmations_off_cannot_let_guide_act": TMP_PATH,
-    "tests/test_guide.py::test_guide_needs_the_client_to_offer_it": TMP_PATH,
-    "tests/test_guide.py::test_guide_refuses_open_lines_from_act": TMP_PATH,
-    "tests/test_guide.py::test_instant_commands_are_refused_in_guide": TMP_PATH,
-    "tests/test_guide.py::test_where_do_i_search_points_at_the_search_field": TMP_PATH,
     # tests/test_instant.py
     "tests/test_instant.py::test_again_repeats_the_last_scroll_and_click_uses_the_pointer": LOOPBACK,
     "tests/test_instant.py::test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network": LOOPBACK,
