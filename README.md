@@ -122,6 +122,11 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+If short voice commands are misheard, set the input language with a top-level
+`stt_language = "fr"` in `freefall.toml` or `FREEFALL_STT_LANGUAGE=fr` for French.
+OpenAI, Groq and OpenAI-compatible transcription use this setting. Leave it
+empty for automatic detection.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

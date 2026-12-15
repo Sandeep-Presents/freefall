@@ -206,7 +206,7 @@ def test_gemini_stt_mocked(monkeypatch):
     assert seen["mime"] == "audio/wav"
 
 
-def _stt_capture(monkeypatch, spec, env=None):
+def _stt_capture(monkeypatch, spec, env=None, *, config=None):
     """Transcribe through a mocked endpoint and return (text, headers seen)."""
     from unittest.mock import patch
 
@@ -224,12 +224,13 @@ def _stt_capture(monkeypatch, spec, env=None):
     def handler(req: httpx.Request) -> httpx.Response:
         seen["url"] = str(req.url)
         seen["auth"] = req.headers.get("authorization")
+        seen["body"] = req.read()
         return httpx.Response(200, json={"text": "open notes"})
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         with patch.object(stt_mod, "client", return_value=mock_client):
-            rec = stt_mod.make_stt(spec, Config())
+            rec = stt_mod.make_stt(spec, config or Config())
             text = asyncio.run(rec.transcribe(tone(0.1), RATE))
     finally:
         asyncio.run(mock_client.aclose())
@@ -240,6 +241,7 @@ def test_openai_compatible_stt_works_without_a_key(monkeypatch):
     text, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt")
     assert text == "open notes"
     assert seen["url"] == "http://localhost:8000/v1/audio/transcriptions"
+    assert b'name="language"' not in seen["body"]
     assert seen["auth"] is None  # no "Bearer None" sent to a keyless server
 
 
@@ -253,3 +255,13 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
 
     with pytest.raises(RuntimeError, match="no API key for STT openai:gpt-4o-mini-transcribe"):
         _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe")
+
+
+def test_stt_language_from_config(monkeypatch, tmp_path):
+    from freefall.config import load_config
+
+    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
+    path = tmp_path / "freefall.toml"
+    path.write_text('stt_language = "fr"')
+    _, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt", config=load_config(path))
+    assert b'name="language"\r\n\r\nfr\r\n' in seen["body"]

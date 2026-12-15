@@ -42,7 +42,10 @@ KEYLESS_VENDORS = {"openai-compatible"}
 
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai"):
+    def __init__(
+        self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", *, language: str = ""
+    ):
+        self.language = language.strip()
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
@@ -53,11 +56,14 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key and self.vendor not in KEYLESS_VENDORS:
             raise RuntimeError(f"no API key for STT {self.name}")
+        data = {"model": self.model, "response_format": "json"}
+        if self.language:
+            data["language"] = self.language
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"} if self._key else {},
-            data={"model": self.model, "response_format": "json"},
+            data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
@@ -135,7 +141,9 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
+        return OpenAITranscription(
+            model, config.api_key(vendor), config.base_url(vendor), vendor, language=config.stt_language
+        )
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"))
     raise ValueError(f"unknown STT {spec!r}")

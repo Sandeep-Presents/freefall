@@ -154,6 +154,7 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    stt_language: str = ""
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
