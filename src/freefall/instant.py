@@ -60,6 +60,13 @@ _PAGE_SCROLL = re.compile(
 _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
+_CLOSE = re.compile(r"^close\s+(?:the\s+|this\s+)?(window|tab)$", re.I)
+_NEW_TAB = re.compile(r"^new\s+tab$", re.I)
+_ENTER = re.compile(r"^(?:hit|press)\s+(?:the\s+)?(?:enter|return)(?:\s+key)?$", re.I)
+_NAV = re.compile(r"^(?:go\s+)?(back|forward)$", re.I)
+_RELOAD = re.compile(r"^(?:refresh|reload)(?:\s+(?:the\s+)?page)?$", re.I)
+_EDIT_CMD = re.compile(r"^(copy|paste|undo|redo|select\s+all)$", re.I)
+_SWITCH_APP = re.compile(r"^(?:switch\s+to|go\s+to)\s+(.+)$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
 _REPEAT = re.compile(
@@ -141,7 +148,7 @@ def match(
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
+        name = re.sub(r"\s+(app|application|tab|window)$", "", name, flags=re.I).strip()
         name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
         if (
             not name
@@ -196,9 +203,56 @@ def match(
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
+    is_mac = resolve_platform(platform) == "macos"
+    shortcut = "cmd" if is_mac else "control"  # ctrl on Windows and Linux
+
+    if _CLOSE.match(low):
+        return Intent("press", keys=(shortcut, "w"))
+
+    if _NEW_TAB.match(low):
+        return Intent("press", keys=(shortcut, "t"))
+
+    if _ENTER.match(low):
+        return Intent("press", keys=("return",))
+
+    m = _NAV.match(low)
+    if m:
+        if is_mac:
+            return Intent("press", keys=("cmd", "[" if m.group(1) == "back" else "]"))
+        return Intent("press", keys=("option", "left" if m.group(1) == "back" else "right"))
+
+    if _RELOAD.match(low):
+        return Intent("press", keys=(shortcut, "r"))
+
+    m = _EDIT_CMD.match(low)
+    if m:
+        op = re.sub(r"\s+", " ", m.group(1).lower())
+        key_map = {
+            "copy": (shortcut, "c"),
+            "paste": (shortcut, "v"),
+            "undo": (shortcut, "z"),
+            "redo": (shortcut, "shift", "z"),
+            "select all": (shortcut, "a"),
+        }
+        return Intent("press", keys=key_map[op])
+
+    m = _SWITCH_APP.match(s)
+    if m:
+        name = re.sub(r"^(the|my)\s+", "", m.group(1).strip(), flags=re.I).strip()
+        name = re.sub(r"\s+(app|application|tab|window)$", "", name, flags=re.I).strip()
+        if (
+            name
+            and len(name) <= MAX_OPEN_CHARS
+            and len(name.split()) <= 3
+            and _OPEN_NAME.match(name)
+            and not _ARTICLE.match(name)
+            and not _TASKY.search(name)
+            and name.lower() not in {"tab", "window", "it", "this", "that", "back", "forward", "next tab", "previous tab"}
+        ):
+            return Intent("open", text=name)
+
     m = _ZOOM.match(low)
     if m:
-        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
         return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 
     if verb == "press" and rest:

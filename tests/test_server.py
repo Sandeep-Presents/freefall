@@ -266,10 +266,69 @@ def test_region_freshness():
     cmd = parse_line("click 5 5")
     s.media(frame(18))
     assert not stale(cmd, old, s.ring.newest(), old.t + 2)
-    s.media(frame(19, "red"))
+    # Minor JPEG/pixel jitter should not falsely mark stale.
+    s.media(frame(19, (250, 250, 250)))
+    assert not stale(cmd, old, s.ring.newest(), old.t + 2)
+    s.media(frame(20, "red"))
     assert not stale(cmd, old, s.ring.newest(), old.t + 1)
     assert stale(cmd, old, s.ring.newest(), old.t + 2)
     s.tasks.close()
+
+
+def test_stale_blocks_real_ui_changes_and_allows_jpeg_noise_and_caret():
+    from PIL import ImageDraw, ImageFont
+    from freefall.types import Frame
+
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 13)
+    except OSError:
+        font = ImageFont.load_default()
+
+    rows = [f"Message {i}: hello from user {i}" for i in range(10)]
+
+    def ui(r=rows, caret=False, button="Send", badge=False, dim=1.0):
+        im = Image.new("RGB", (400, 300), "white")
+        d = ImageDraw.Draw(im)
+        for i, row in enumerate(r):
+            d.text((20, 20 + i * 20), row, fill=(30, 30, 30), font=font)
+        d.rounded_rectangle((150, 200, 230, 228), 6, fill=(0, 122, 255))
+        d.text((172, 207), button, fill="white", font=font)
+        if caret:
+            d.line((60, 140, 60, 155), fill="black", width=1)
+        if badge:
+            d.rectangle((102, 42, 106, 46), fill=(255, 59, 48))
+        if dim != 1.0:
+            im = im.point(lambda p: int(p * dim))
+        return im
+
+    def mk(im, t, quality=70):
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=quality)
+        return Frame(buf.getvalue(), im.width, im.height, t)
+
+    plan_t, act_t = 0.0, 3.0
+    planned = mk(ui(), plan_t)
+
+    # Allowed: JPEG quality re-encoding noise and 1 px blinking caret.
+    for line, later, q in [
+        ("click 100 45", ui(), 60),
+        ("click 190 214", ui(), 85),
+        ("click 58 147", ui(caret=True), 70),
+    ]:
+        latest = mk(later, act_t, q)
+        assert planned.jpeg != latest.jpeg
+        assert not stale(parse_line(line), planned, latest, act_t), line
+
+    # Blocked: replaced row, button label change, drag across one changed row, 5x5 badge, dimming.
+    for line, later in [
+        ("click 100 45", ui(rows[:1] + ["Delete all messages now!!"] + rows[2:])),
+        ("click 190 214", ui(button="Delete")),
+        ("drag 20 20 300 220", ui(rows[:5] + ["Deleted"] + rows[6:])),
+        ("click 100 45", ui(badge=True)),
+        ("click 100 45", ui(dim=0.85)),
+        ("click 100 45", ui(dim=0.90)),
+    ]:
+        assert stale(parse_line(line), planned, mk(later, act_t), act_t), line
 
 
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
