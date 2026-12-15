@@ -56,6 +56,20 @@ from ws_test_server import socket_dir, ws_connection
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
+        ("open my Safari tab", "open", dict(text="Safari")),
+        ("switch to Chrome", "open", dict(text="Chrome")),
+        ("close window", "press", dict(keys=("cmd", "w"))),
+        ("close this tab", "press", dict(keys=("cmd", "w"))),
+        ("new tab", "press", dict(keys=("cmd", "t"))),
+        ("hit enter", "press", dict(keys=("return",))),
+        ("go back", "press", dict(keys=("cmd", "["))),
+        ("go forward", "press", dict(keys=("cmd", "]"))),
+        ("refresh page", "press", dict(keys=("cmd", "r"))),
+        ("copy", "press", dict(keys=("cmd", "c"))),
+        ("paste", "press", dict(keys=("cmd", "v"))),
+        ("undo", "press", dict(keys=("cmd", "z"))),
+        ("redo", "press", dict(keys=("cmd", "shift", "z"))),
+        ("select all", "press", dict(keys=("cmd", "a"))),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
@@ -66,6 +80,28 @@ def test_grammar_matches(text, kind, extra):
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
+
+
+@pytest.mark.parametrize("plat", ["windows", "linux"])
+@pytest.mark.parametrize(
+    "text, keys",
+    [
+        ("close window", ("control", "w")),
+        ("close this tab", ("control", "w")),
+        ("new tab", ("control", "t")),
+        ("refresh page", ("control", "r")),
+        ("copy", ("control", "c")),
+        ("paste", ("control", "v")),
+        ("undo", ("control", "z")),
+        ("redo", ("control", "shift", "z")),
+        ("select all", ("control", "a")),
+        ("go back", ("option", "left")),
+        ("go forward", ("option", "right")),
+    ],
+)
+def test_non_macos_shortcuts_use_control_and_option(plat, text, keys):
+    m = instant.match(text, platform=plat)
+    assert m is not None and m.kind == "press" and m.keys == keys
 
 
 @pytest.mark.parametrize(

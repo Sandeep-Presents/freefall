@@ -4,7 +4,7 @@ import base64
 import uuid
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -64,13 +64,27 @@ def stale(cmd, frame, latest, now):
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    box = (
+        max(0, min(x, u) - 8),
+        max(0, min(y, v) - 8),
+        min(frame.width, max(x, u) + 9),
+        min(frame.height, max(y, v) + 9),
+    )
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return True
 
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    with Image.open(BytesIO(frame.jpeg)) as im_a, Image.open(BytesIO(latest.jpeg)) as im_b:
+        diff = ImageChops.difference(im_a.crop(box).convert("RGB"), im_b.crop(box).convert("RGB"))
+    # Localized check (9x9 sliding average): blocks replaced text, button label
+    # changes, 5x5 badges and a single changed row inside a large drag, while
+    # tolerating lossy JPEG re-encoding noise and a 1 px blinking text caret.
+    if max(hi for _, hi in diff.filter(ImageFilter.BoxBlur(4)).getextrema()) > 36:
+        return True
+    # Tile check (17x17 area average): catches uniform dimming / modal scrims
+    # without being tripped by a 1 px caret (~15 max over 17x17).
+    w, h = diff.size
+    tiles = diff.resize((max(1, w // 17), max(1, h // 17)), Image.Resampling.BOX)
+    return max(hi for _, hi in tiles.getextrema()) > 18
 
 
 class WireGate(SafetyGate):
