@@ -58,8 +58,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_elements.py::test_planner_gets_the_table_and_acts_by_id": TMP_PATH,
     "tests/test_elements.py::test_stale_element_result_replans_on_a_newer_frame": TMP_PATH,
     "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
-    # tests/test_firstrun.py
-    "tests/test_firstrun.py::test_cli_live_without_a_terminal_aborts_cleanly": "Windows refuses live input earlier, with its own message about the Esc hooks",
     # tests/test_guide.py
     "tests/test_guide.py::test_confirmations_off_cannot_let_guide_act": TMP_PATH,
     "tests/test_guide.py::test_guide_needs_the_client_to_offer_it": TMP_PATH,

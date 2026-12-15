@@ -333,8 +333,12 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     def no_tty(prompt=""):
         raise EOFError
 
+    def fail_run(*args, **kwargs):
+        raise AssertionError("_run_async should not be reached without a terminal")
+
     monkeypatch.setattr("builtins.input", no_tty)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
+    monkeypatch.setattr("freefall.cli._run_async", fail_run)
+    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi"]) == 2
     assert "no terminal" in capsys.readouterr().out
 
 
