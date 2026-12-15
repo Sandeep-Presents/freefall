@@ -158,6 +158,13 @@ def normalize_for_deny(text: str) -> str:
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
 
 
+def normalize_windows_for_deny(text: str) -> str:
+    """Undo cmd caret (^) and PowerShell backtick (`) obfuscation; keep backslashes."""
+    out = re.sub(r"[\^`]\r?\n", " ", text)
+    out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
+    return re.sub(r"[\^`](?=[A-Za-z0-9_.-])", "", out)
+
+
 # Move to Trash, Empty Trash, delete immediately: deleting files.
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
@@ -486,10 +493,9 @@ class SafetyGate:
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
-            # The Windows check reads the raw text: normalize_for_deny drops
-            # backslashes, which are path separators on Windows.
+            # Keep backslashes intact for Windows path matching while stripping ^ / ` escapes.
             if DENY_TEXT.search(normalize_for_deny(text)) or (
-                self.platform == "windows" and WINDOWS_DENY_TEXT.search(text)
+                self.platform == "windows" and WINDOWS_DENY_TEXT.search(normalize_windows_for_deny(text))
             ):
                 return Verdict("deny", "dangerous shell text")
             if has_line_break(text):
