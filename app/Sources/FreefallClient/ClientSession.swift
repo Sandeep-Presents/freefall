@@ -432,6 +432,15 @@ public final class ClientSession {
         send(EventType.memorySet, ["text": text.prefixScalars(WireLimits.memoryChars)])  // the brain refuses longer
     }
 
+    /// Run after focus returns. A stop cancels this click (nil) even if input resumes.
+    public func prepareInsert(_ text: String) -> () -> Bool? {
+        let ticket = generation
+        return { [weak self] in
+            guard let self, self.generation == ticket else { return nil }
+            return self.insertAnswer(text)
+        }
+    }
+
     /// Ask the brain to type `text` into the focused field. It runs as a
     /// `type` command through the safety gate in the session's mode, and
     /// comes back down as a normal command. False when there is nothing to type.

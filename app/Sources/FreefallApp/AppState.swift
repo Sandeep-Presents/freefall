@@ -1030,10 +1030,11 @@ final class AppState: ObservableObject {
             answerNote = "Not connected to the brain."
             return
         }
+        let insert = session.prepareInsert(answer)
         NSApp.deactivate()
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.session === session else { return }
-            self.insertPending = session.insertAnswer(answer)
+            guard let self, self.session === session, let sent = insert() else { return }
+            self.insertPending = sent
             self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
         }
     }
