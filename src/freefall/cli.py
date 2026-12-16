@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import stat
 import sys
 import time
 from contextlib import aclosing
@@ -1088,6 +1089,23 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def _latest_run(directory: Path) -> Path | None:
+    latest = None
+    latest_key = None
+    for entry in directory.iterdir():
+        if not entry.match("*.jsonl"):
+            continue
+        try:
+            info = entry.stat()
+        except FileNotFoundError:
+            # A run may disappear between listing the directory and reading its metadata.
+            continue
+        key = (info.st_mtime_ns, entry.name)
+        if stat.S_ISREG(info.st_mode) and (latest_key is None or key > latest_key):
+            latest, latest_key = entry, key
+    return latest
+
+
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
@@ -1102,19 +1120,15 @@ def cmd_replay(args) -> int:
             print(safe, file=file)
 
     path = Path(args.run)
-    if path.is_dir():
-        latest = max(
-            (entry for entry in path.glob("*.jsonl") if entry.is_file()),
-            key=lambda entry: (entry.stat().st_mtime_ns, entry.name),
-            default=None,
-        )
-        if latest is None:
-            emit(f"no runs in {path}")
-            return 1
-        path = latest
     events = []
     incomplete = False
     try:
+        if path.is_dir():
+            latest = _latest_run(path)
+            if latest is None:
+                emit(f"no runs in {path}")
+                return 1
+            path = latest
         for event in iter_run(path):
             events.append(event)
     except RunRecordError as exc:
