@@ -170,6 +170,16 @@ jobs:
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
+      - name: AppImage launch smoke tests
+        run: |
+          set +e
+          CLIENT_OUT=$(./.scratch/appimage/Freefall-x86_64.AppImage client --help 2>&1)
+          CLIENT_RC=$?
+          set -e
+          printf '%s\n' "$CLIENT_OUT"
+          test "$CLIENT_RC" -eq 0 -o "$CLIENT_RC" -eq 2
+          printf '%s\n' "$CLIENT_OUT" | grep -q '^usage:'
+          ./.scratch/appimage/Freefall-x86_64.AppImage brain --help
 
   swift:
     name: swift
