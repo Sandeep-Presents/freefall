@@ -443,7 +443,11 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    /// nil for the "config.toml" choice: `serve` runs without --provider and
+    /// the brain reads the planner (and any custom endpoint) from the file.
+    var providerSpec: String? {
+        BrainLaunch.provider(named: provider).fromConfigFile ? nil : BrainLaunch.spec(provider: provider, model: model)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech

@@ -13,6 +13,9 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+        /// The planner comes from the brain's own config.toml: the app starts
+        /// `serve` without --provider so the file stays the source of truth.
+        public var fromConfigFile: Bool { vendor == "config" }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -54,6 +57,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: "config.toml", vendor: "config", keyAccount: nil,
+                 defaultModel: "", keyHint: "Uses the planner from ~/.config/freefall/config.toml"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -253,11 +258,13 @@ public enum BrainLaunch {
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in
     /// the repo. `exists` is injected for tests.
+    /// `providerSpec` nil (the "config.toml" choice): no --provider flag, so
+    /// the brain reads provider and base_urls from config.toml itself.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
+                               host: String, port: Int, providerSpec: String?, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
-            + extraArguments
+        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port)]
+            + (providerSpec.map { ["--provider", $0] } ?? []) + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)
     }

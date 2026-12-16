@@ -83,8 +83,9 @@ public final class BrainProcess {
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
+    /// `providerSpec` nil = the brain decides from its own config.toml.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
-    public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
+    public func ensure(brainURL: String, providerSpec: String?, arguments: [String] = [],
                        keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -108,7 +109,7 @@ public final class BrainProcess {
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
+    func start(host: String, port: Int, providerSpec: String?, arguments: [String] = [],
                keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {

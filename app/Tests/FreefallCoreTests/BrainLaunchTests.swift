@@ -189,3 +189,15 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
 }
+
+/// "config.toml" in Settings: the app-managed brain starts without
+/// --provider, so the file decides the planner (#800).
+@Test func configFileChoiceLeavesTheProviderToTheBrain() throws {
+    #expect(BrainLaunch.provider(named: "config.toml").fromConfigFile)
+    #expect(BrainLaunch.provider(named: "config.toml").keyAccount == nil)
+    let cmd = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: "/src/freefall/app/build/Freefall.app",
+                                      uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: nil,
+                                      exists: { $0 == "/x/py" })
+    #expect(cmd.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "8765"])
+    #expect(!cmd.arguments.contains("--provider"))
+}

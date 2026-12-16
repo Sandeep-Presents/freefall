@@ -179,9 +179,17 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if BrainLaunch.provider(named: state.provider).fromConfigFile {
+                        Text("~/.config/freefall/config.toml").font(T.mono).foregroundStyle(P.ink2)
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
+            }
+            if BrainLaunch.provider(named: state.provider).fromConfigFile {
+                Text("The brain's own config.toml picks the planner and any custom endpoint; no key is read from the app. Quit and reopen Freefall to pick up edits to the file.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             ChatGPTPlanRow(state: state)
         }
