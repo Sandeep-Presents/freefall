@@ -115,6 +115,22 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_openrouter_retries_with_low_reasoning_when_model_requires_it(mock, monkeypatch):
+    def respond(r):
+        if json.loads(r.content)["reasoning"] == {"enabled": False}:
+            return httpx.Response(
+                400, json={"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled."}}
+            )
+        return sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}])
+
+    seen = mock(respond)
+    p = get_provider("openrouter:google/gemini-4-neon", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    assert "".join(collect(p)) == "wait 1\n"
+    assert "".join(collect(p)) == "wait 1\n"
+    reasoning = [json.loads(r.content)["reasoning"] for r in seen]
+    assert reasoning == [{"enabled": False}, {"effort": "low", "exclude": True}, {"effort": "low", "exclude": True}]
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
