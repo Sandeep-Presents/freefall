@@ -1197,7 +1197,7 @@ class Session:
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms, speak=speak)
             grounder = None
             if cfg.grounder:
                 try:

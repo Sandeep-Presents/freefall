@@ -619,6 +619,31 @@ def test_live_protocol_events_route_audio_and_stop():
 
 
 @pytest.mark.parametrize(
+    "provider, field, voiced",
+    [
+        ("openai-realtime", "output_modalities", ["audio"]),
+        ("qwen", "modalities", ["text", "audio"]),
+    ],
+)
+@pytest.mark.parametrize("data", [{}, {"speak": False}, {"speak": "yes"}, {"speak": True}])
+def test_live_start_requests_audio_only_on_opt_in(monkeypatch, provider, field, voiced, data):
+    cm, ws = AsyncMock(), AsyncMock()
+    cm.__aenter__.return_value = ws
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+    monkeypatch.setattr(Config, "api_key", lambda self, vendor: "k")
+
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_provider = provider
+        await s.receive(json.dumps({"type": "live.start", "data": data}))
+        await s.live_stop()
+
+    asyncio.run(run())
+    update = json.loads(ws.send.await_args_list[0].args[0])
+    assert update["session"][field] == (voiced if data.get("speak") is True else ["text"])
+
+
+@pytest.mark.parametrize(
     ("data", "voiced"),
     [({}, False), ({"speak": False}, False), ({"speak": "yes"}, False), ({"speak": True}, True)],
 )
