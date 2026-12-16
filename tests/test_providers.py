@@ -438,3 +438,26 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize(
+    "vendor,env,endpoint",
+    [
+        ("qwen", "DASHSCOPE_API_KEY", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("doubao", "ARK_API_KEY", "https://ark.cn-beijing.volces.com/api/v3"),
+    ],
+)
+def test_hosted_vision_stream(mock, monkeypatch, vendor, env, endpoint):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "完成"}}]}]))
+    cfg = cfg_with(monkeypatch, OPENAI_COMPATIBLE_API_KEY="unrelated")
+    monkeypatch.delenv(env, raising=False)
+    with pytest.raises(ProviderError, match=vendor):
+        get_provider(f"{vendor}:vision", cfg)
+    monkeypatch.setenv(env, "example")
+    assert collect(get_provider(f"{vendor}:vision", cfg)) == ["完成"]
+    assert len(seen) == 1
+    assert seen[0].url == endpoint + "/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer example"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "vision" and body["stream"]
+    assert body["messages"][-1]["content"][0]["type"] == "image_url"

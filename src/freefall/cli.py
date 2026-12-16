@@ -273,6 +273,8 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "dashscope": "DASHSCOPE_API_KEY",
+    "doubao": "ARK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -632,6 +634,8 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "dashscope",
+        "doubao",
         "vercel",
         "openai-compatible",
         "typesafe",
