@@ -28,6 +28,15 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    @ViewState var loginNames: [String] = []
+    @ViewState var showLoginForm = false
+    @ViewState var loginName = ""
+    @ViewState var loginBundleID = ""
+    @ViewState var loginTeamID = ""
+    @ViewState var loginHost = ""
+    @ViewState var loginUsername = ""
+    @ViewState var loginPassword = ""
+    @ViewState var loginError: String?
 
     var body: some View {
         NavigationSplitView {
@@ -269,6 +278,7 @@ struct SettingsView: View {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
+            savedLoginsSection
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
@@ -289,6 +299,67 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    var savedLoginsSection: some View {
+        Section(header: FormHeader("Saved logins")) {
+            if loginNames.isEmpty {
+                Text("No saved logins.").font(T.callout).foregroundStyle(P.ink2)
+            } else {
+                ForEach(loginNames, id: \.self) { name in
+                    LabeledContent(name) {
+                        Button("Delete", role: .destructive) {
+                            if SavedLogins.delete(name: name) { loginNames = SavedLogins.names() }
+                        }
+                        .accessibilityLabel("Delete login \(name)")
+                    }
+                }
+            }
+            if showLoginForm {
+                TextField("Name (for example expense-site)", text: $loginName)
+                TextField("App bundle ID (code signature)", text: $loginBundleID)
+                TextField("Team ID (code signature)", text: $loginTeamID)
+                TextField("Website host (only for browser logins)", text: $loginHost)
+                TextField("Username", text: $loginUsername)
+                SecureField("Password", text: $loginPassword)
+                HStack {
+                    Button("Save login") {
+                        guard let login = SavedLogin(name: loginName, bundleID: loginBundleID, teamID: loginTeamID,
+                                                     host: loginHost, username: loginUsername, password: loginPassword) else {
+                            loginError = "Check the login name, app bundle ID, team ID, host, username and password."
+                            return
+                        }
+                        if SavedLogins.save(login) {
+                            loginNames = SavedLogins.names()
+                            loginName = ""
+                            loginBundleID = ""
+                            loginTeamID = ""
+                            loginHost = ""
+                            loginUsername = ""
+                            loginPassword = ""
+                            loginError = nil
+                            showLoginForm = false
+                        } else {
+                            loginError = "Could not save this login to your Keychain."
+                        }
+                    }
+                    Button("Cancel") {
+                        showLoginForm = false
+                        loginError = nil
+                        loginPassword = ""
+                    }
+                }
+                if let loginError { Text(loginError).font(T.callout).foregroundStyle(.red) }
+            } else {
+                Button("Add login") {
+                    showLoginForm = true
+                    loginError = nil
+                }
+            }
+            Text("Saved logins live only in your login Keychain, protected by Touch ID or your Mac password, and are bound to the app's code signature (bundle ID and team ID) and site host. Settings lists names only; values never reach the model, are filled only after you confirm and authenticate, and stay on this device.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+        .onAppear { loginNames = SavedLogins.names() }
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.
