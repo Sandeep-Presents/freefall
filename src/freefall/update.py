@@ -549,7 +549,11 @@ def cmd_update(args) -> int:
                         step["last"] = pct
                         print(json.dumps({"progress": got, "total": total}), file=sys.stderr, flush=True)
 
-            out = download(current, args.to, args.platform, progress=report)
+            try:
+                out = download(current, args.to, args.platform, progress=report)
+            except OSError as exc:
+                detail = exc.strerror or type(exc).__name__
+                raise UpdateError(f"Could not save the update to {args.to}: {detail}.") from None
     except UpdateError as exc:
         # The releases page, so the app can offer "View releases".
         out = {"status": "error", "current": current, "error": str(exc), "releases_url": Feed().releases_page}
