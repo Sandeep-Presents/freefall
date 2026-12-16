@@ -134,17 +134,22 @@ impl Canvas {
 
     /// Box-average down by an integer factor so the width is at most `max_w`.
     pub fn fit_width(self, max_w: u32) -> Canvas {
-        if self.width <= max_w || max_w == 0 {
+        if self.width <= max_w || max_w == 0 || self.height == 0 {
             return self;
         }
         let k = self.width.div_ceil(max_w) as usize;
-        let (w, h) = (self.width as usize / k, self.height as usize / k);
+        // Keep a one-pixel-tall frame representable. This occurs for a
+        // pathological but valid ultra-wide capture (for example 3840x1).
+        let (w, h) = (self.width as usize / k, (self.height as usize / k).max(1));
         let mut rgb = vec![0u8; w * h * 3];
         for y in 0..h {
+            let y_start = y * k;
+            let y_end = (y_start + k).min(self.height as usize);
+            let count = ((y_end - y_start) * k) as u32;
             for x in 0..w {
                 let mut sum = [0u32; 3];
-                for yy in 0..k {
-                    let row = (y * k + yy) * self.width as usize;
+                for sy in y_start..y_end {
+                    let row = sy * self.width as usize;
                     for xx in 0..k {
                         let p = (row + x * k + xx) * 3;
                         for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
@@ -154,7 +159,7 @@ impl Canvas {
                 }
                 let d = (y * w + x) * 3;
                 for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
-                    *out = (s / (k * k) as u32) as u8;
+                    *out = (s / count) as u8;
                 }
             }
         }
@@ -292,5 +297,17 @@ mod tests {
             to_canvas([110.0, 120.0, 50.0, 40.0], [100.0, 100.0, 200.0, 100.0], [400, 200]),
             [20, 40, 100, 80]
         );
+    }
+
+    #[test]
+    fn downscaling_keeps_a_shallow_frame_nonempty() {
+        let c = Canvas {
+            width: 3840,
+            height: 1,
+            rgb: vec![255; 3840 * 3],
+        };
+        let small = c.fit_width(MAX_FRAME_WIDTH);
+        assert_eq!((small.width, small.height), (1920, 1));
+        assert!(small.jpeg(JPEG_QUALITY).is_ok());
     }
 }
