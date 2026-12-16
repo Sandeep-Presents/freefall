@@ -143,9 +143,12 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
+        if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
+        else:
             p.kill()
         try:
             p.communicate(timeout=1)
