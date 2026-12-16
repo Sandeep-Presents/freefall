@@ -53,6 +53,7 @@ extension AppState {
     /// key's provider, so Demo never silently stays on; then the brain restarts.
     func keySaved(account: String) {
         AppState.keyPresence.clear()
+        if account == liveChoice.keyAccount { liveProblem = nil }
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name
             model = BrainLaunch.provider(named: name).defaultModel

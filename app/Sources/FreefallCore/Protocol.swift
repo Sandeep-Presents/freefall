@@ -139,13 +139,29 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
-    public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    public enum Choice: String, CaseIterable, Sendable {
+        case gemini = "gemini-live:gemini-4-live"
+        case openAI = "openai-realtime:gpt-realtime-2.1"
+
+        public var name: String { self == .gemini ? "Gemini Live" : "OpenAI Realtime" }
+        public var keyAccount: String { self == .gemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY" }
+    }
+
+    public static let appDefault = Choice.gemini.rawValue
+    private static let vendors: [String: Choice] = [
+        "gemini-live": .gemini, "gemini": .gemini,
+        "openai-realtime": .openAI, "realtime": .openAI, "openai": .openAI,
+    ]
+    public static let appVendors = Set(vendors.keys)
+
+    /// Recognize existing aliases and custom model IDs without rewriting them.
+    public static func choice(for spec: String) -> Choice? {
+        vendors[String(spec.prefix { $0 != ":" }).lowercased()]
+    }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
-        guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
-              appVendors.contains(vendor.lowercased()) else { return appDefault }
+        guard let s = spec, choice(for: s) != nil else { return appDefault }
         return s
     }
 }

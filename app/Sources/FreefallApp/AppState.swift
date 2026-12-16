@@ -317,6 +317,7 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var liveProblem: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -326,7 +327,38 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
-    @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    @Published private(set) var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+
+    var canChangeLiveProvider: Bool {
+        guard !live, !wantsLive, !listening, status != .connecting, pendingText.isEmpty else { return false }
+        // History can contain unfinished work from a previous launch.
+        guard status == .connected, let brainSession else { return true }
+        let prefix = TaskBook.run(session: brainSession, task: "")
+        return !tasks.contains {
+            ($0.state == "active" || $0.state == "queued") && $0.run?.hasPrefix(prefix) == true
+        }
+    }
+
+    /// A server already listening on loopback can also be externally managed.
+    var liveUsesKeychain: Bool {
+        guard BrainLaunch.localEndpoint(brainURL) != nil else { return false }
+        return brain.running || (session == nil && autoStartBrain)
+    }
+
+    /// The planner, its sign-in, and consent are independent of the Live model.
+    var liveChoice: LiveProviders.Choice {
+        get { LiveProviders.choice(for: liveProvider) ?? .gemini }
+        set {
+            guard canChangeLiveProvider, newValue != liveChoice else { return }
+            let oldAccounts = keyAccountsForBrain
+            liveProvider = newValue.rawValue
+            liveProblem = nil
+            // The model travels with live.start. Only a change in the keys
+            // passed to our local brain requires restarting it.
+            if oldAccounts != keyAccountsForBrain && liveUsesKeychain { applyBrainSettings() }
+        }
+    }
+
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -771,9 +803,24 @@ final class AppState: ObservableObject {
             if lost { self.recover(after: why) }
         }
         s.events.liveState = { [weak self, weak s] l in
-            guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            guard let self, let s, self.session === s, self.live else { return }
+            if l.on {
+                self.liveProblem = nil
+                self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            } else {
+                self.endLive(notify: false)
+                // Keep a useful reason after the mic closes. Never put a
+                // backend error (which can contain credentials) in the popover.
+                if let error = l.error {
+                    if error.localizedCaseInsensitiveContains("no Gemini API key") {
+                        self.liveProblem = "Gemini key missing · Settings → Models"
+                    } else if error.localizedCaseInsensitiveContains("no OpenAI API key") {
+                        self.liveProblem = "OpenAI key missing · Settings → Models"
+                    } else {
+                        self.liveProblem = "Live failed · Check Settings → Models"
+                    }
+                }
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -879,6 +926,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        liveProblem = nil
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.

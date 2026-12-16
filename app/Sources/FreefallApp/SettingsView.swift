@@ -59,7 +59,8 @@ struct SettingsView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
+                    .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
+                    .background(.bar)
             }
         }
         .tint(P.canopy)
@@ -178,7 +179,7 @@ struct SettingsView: View {
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                    }.labelsHidden().frame(width: 135)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
@@ -205,9 +206,45 @@ struct SettingsView: View {
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
+    var liveSection: some View {
+        Section(header: FormHeader("Live mode")) {
+            Picker("Live provider", selection: $state.liveChoice) {
+                ForEach(LiveProviders.Choice.allCases, id: \.self) { choice in
+                    Text(choice.name).tag(choice)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!state.canChangeLiveProvider)
+            .onChange(of: state.liveChoice) { _, choice in
+                if keyDraft.value.isEmpty && !keyDraft.replacing { keyAccount = choice.keyAccount }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(state.liveChoice == .openAI
+                     ? "Live sends your voice and shared screen content to OpenAI. API usage is billed separately from your ChatGPT plan."
+                     : "Live sends your voice and shared screen content to Google when you turn it on.")
+                let account = state.liveChoice.keyAccount
+                if !state.liveUsesKeychain {
+                    Text("Set \(account) in the brain’s environment.")
+                } else if state.keyIsSaved(account) {
+                    Label("\(account) saved in Keychain", systemImage: "checkmark.circle")
+                } else {
+                    Text("Choose \(account) under API keys below to save a key.")
+                }
+                if !state.canChangeLiveProvider {
+                    Text("You can switch providers when Freefall is idle.")
+                } else if state.voiceKeptLocal || state.voiceStaysLocal {
+                    Text("Live is unavailable while your voice stays on this Mac.")
+                }
+            }
+            .font(T.callout).foregroundStyle(P.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var models: some View {
         Form {
             brainSection
+            liveSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -215,7 +252,7 @@ struct SettingsView: View {
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
                 }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
+                if state.keyIsSaved(keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
                         Button("Replace") { keyDraft.beginReplacement() }
                     }
@@ -230,7 +267,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall passes the planner and Live keys, plus the OpenAI key for speech and safety checks, to the brain it starts on this Mac. Changing keys restarts that brain. A brain you start yourself or a remote one uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
