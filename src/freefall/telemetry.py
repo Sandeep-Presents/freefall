@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import uuid
 from codecs import BOM_UTF8
@@ -54,6 +55,44 @@ class RunRecordError(ValueError):
         self.unterminated = unterminated
 
 
+_REQUIRED_FIELDS = {
+    "turn": {"turn": int, "frame_seq": int},
+    "timing": {"turn": int, "index": int, "command": str},
+    "run_done": {"status": str},
+}
+_TIMING_MARKS = (
+    "frame_t", "request_t", "headers_t", "line_start_t", "line_done_t",
+    "dispatched_t", "app_response_t", "feedback_t",
+)
+
+
+def _validate_record(record: object, lineno: int) -> None:
+    if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+        raise RunRecordError(lineno, "expected an event object with a string type")
+
+    kind = record["type"]
+    for name, expected in _REQUIRED_FIELDS.get(kind, {}).items():
+        if type(record.get(name)) is not expected:
+            raise RunRecordError(lineno, f"{kind}.{name} must be a {expected.__name__}")
+
+    if kind == "turn_done" and not isinstance(record.get("text"), (str, type(None))):
+        raise RunRecordError(lineno, "turn_done.text must be a string or null")
+
+    if kind in {"turn", "run_done"}:
+        timestamps = ("t",)
+    elif kind == "timing":
+        timestamps = _TIMING_MARKS
+    else:
+        return
+
+    for name in timestamps:
+        value = record.get(name)
+        if value is None and kind == "timing":
+            continue
+        if type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max:
+            raise RunRecordError(lineno, f"{kind}.{name} must be a finite timestamp")
+
+
 def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
     """Read events in order, identifying a possibly interrupted final write."""
     with Path(path).open("rb") as fh:
@@ -78,8 +117,9 @@ def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 raise RunRecordError(lineno, "invalid JSON record", unterminated=unterminated) from None
-            if not isinstance(record, dict) or not isinstance(record.get("type"), str):
-                raise RunRecordError(lineno, "expected an event object with a string type")
+            except (ValueError, RecursionError):
+                raise RunRecordError(lineno, "JSON record exceeds decoding limits") from None
+            _validate_record(record, lineno)
             yield record
 
 
