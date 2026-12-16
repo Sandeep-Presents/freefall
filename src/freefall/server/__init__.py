@@ -1,11 +1,3 @@
-"""WebSocket sessions and an owner-only local control channel.
-
-POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
-server, so there the control channel is a loopback TCP port; its port and a
-random per-run token go to ~/.freefall/control-<port>.json, protected by the
-user profile's ACLs, and every request must carry that token.
-"""
-
 import asyncio
 import hmac
 import json
@@ -56,6 +48,10 @@ class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+ fix-issue-974-shutdown-delay
+        self._active_control_handlers = set()
+        self._is_shutting_down = False
+
         # A session that presents this token in session.create is the app
         # that started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). Every other session can only
@@ -68,6 +64,7 @@ class Hub:
         if token is None or not isinstance(presented, str):
             return False
         return hmac.compare_digest(presented.encode(), token.encode())
+ main
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
@@ -119,29 +116,45 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+        task = asyncio.current_task()
+        self._active_control_handlers.add(task)
         try:
-            async with asyncio.timeout(5):
-                line = await reader.readline()
-            req = json.loads(line)
-            if token is not None:  # Windows loopback port: anyone local can connect
-                presented = req.pop("token", None) if isinstance(req, dict) else None
-                if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
-                    raise ValueError("unauthorized")
-            if not self.sessions:
-                result = {"offline": True}
-            elif len(self.sessions) > 1:
-                raise ValueError("connect only one app for MCP control")
-            else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
-        except ValueError as exc:
-            result = {"error": str(exc)}
-        except Exception:
-            result = {"error": "control request failed"}
-        try:
-            writer.write(json.dumps(result).encode() + b"\n")
-            await writer.drain()
+            if self._is_shutting_down:
+                return
+
+            try:
+                async with asyncio.timeout(5):
+                    line = await reader.readline()
+                req = json.loads(line)
+                if token is not None:
+                    presented = req.pop("token", None) if isinstance(req, dict) else None
+                    if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
+                        raise ValueError("unauthorized")
+                if not self.sessions:
+                    result = {"offline": True}
+                elif len(self.sessions) > 1:
+                    raise ValueError("connect only one app for MCP control")
+                else:
+                    result = {"value": await next(iter(self.sessions)).call(**req)}
+            except asyncio.CancelledError:
+                return
+            except ValueError as exc:
+                result = {"error": str(exc)}
+            except Exception:
+                result = {"error": "control request failed"}
+
+            try:
+                writer.write(json.dumps(result).encode() + b"\n")
+                await writer.drain()
+            except Exception:
+                pass
         finally:
+            self._active_control_handlers.discard(task)
             writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
 
 class _WindowsControl:
@@ -212,5 +225,26 @@ async def serve(host, port, cfg):
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
+
+        try:
             await asyncio.Future()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            hub._is_shutting_down = True
+
+            active_tasks = list(hub._active_control_handlers)
+            for task in active_tasks:
+                if not task.done():
+                    task.cancel()
+
+            if active_tasks:
+                await asyncio.gather(*active_tasks, return_exceptions=True)
+
+            if hasattr(control, "server"):
+                control.path.unlink(missing_ok=True)
+                control.server.close()
+                await control.server.wait_closed()
+            else:
+                control.close()
+                await control.wait_closed()
