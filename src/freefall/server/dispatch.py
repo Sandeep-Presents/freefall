@@ -131,14 +131,20 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        # An unattended scheduled run (#140) still asks — the notification
+        # says a confirmation is waiting — but with a short countdown that
+        # defaults to no: nobody is watching, so nothing risky runs on a
+        # timeout. The request timeout matches, so a missed reply is also no.
+        unattended = getattr(s, "unattended", False)
+        countdown = 15 if unattended else 60
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            countdown,
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=countdown,
         )
         await s.label("Working")
         return approved is True
