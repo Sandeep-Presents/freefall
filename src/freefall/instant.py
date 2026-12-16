@@ -11,6 +11,11 @@
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
+    Urdu and Roman Urdu, exact phrases only, the same commands:
+    neeche/upar scroll karo, agla/pichla tab, zoom barhao/kam karo,
+    is page par dhundo, wapas/aage jao, page refresh karo, naya tab kholo,
+    undo karo, click karo, dobara, thoda aur, <app> kholo, likho <text>
+    (نیچے/اوپر سکرول کرو، اگلا/پچھلا ٹیب، واپس/آگے جاؤ، نیا ٹیب کھولو، کلک کرو، دوبارہ)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -52,7 +57,7 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(r"^(?:please\s+|zara\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -158,6 +163,47 @@ _REPEAT = re.compile(
 )
 
 
+# Urdu and Roman Urdu, exact phrases only, like the Spanish shortcuts above:
+# anything longer ("wapas inbox par jao", "agla tab kholo aur gmail kholo")
+# goes to the model. Roman Urdu spelling varies, so the common spellings of
+# each word are listed; the verb is usually last ("neeche scroll karo").
+_UR_DOWN = r"(?:neeche|neechay|niche)"
+_UR_UP = r"(?:upar|ooper|uper)"
+_UR_KARO = r"(?:karo|kar\s+do|kardo)"
+_URDU_SCROLL = re.compile(
+    rf"^(?:({_UR_DOWN}|{_UR_UP})\s+scroll\s+{_UR_KARO}|scroll\s+({_UR_DOWN}|{_UR_UP})(?:\s+{_UR_KARO})?"
+    r"|(نیچے|اوپر)\s+سکرول\s+کرو)$",
+    re.I,
+)
+_URDU_PAGE = re.compile(
+    rf"^(?:ek\s+page\s+({_UR_DOWN}|{_UR_UP})(?:\s+{_UR_KARO})?|ایک\s+صفحہ\s+(نیچے|اوپر))$",
+    re.I,
+)
+_URDU_TAB = re.compile(r"^(?:(agla|pichla|pichhla)\s+tab|(اگلا|پچھلا)\s+ٹیب)$", re.I)
+_URDU_ZOOM = re.compile(
+    r"^(?:zoom\s+(barhao|barha\s+do|in\s+karo|kam\s+karo|out\s+karo)|زوم\s+(بڑھاؤ|کم\s+کرو))$",
+    re.I,
+)
+_URDU_CLICK = re.compile(
+    rf"^(?:(double|right)?\s*click\s+{_UR_KARO}|(ڈبل|رائٹ)?\s*کلک\s+کرو)$",
+    re.I,
+)
+_URDU_REPEAT = re.compile(
+    r"^(?:(dobara|phir\s+se|ek\s+baar\s+phir|دوبارہ|پھر\s+سے)|(thoda|thora)\s+aur|تھوڑا\s+اور)$", re.I
+)
+# The browser shortcuts in Urdu: same chords, same browser-only rule as
+# _SHORTCUT_PHRASES (undo is global). "aage jao" is forward only in a browser.
+_URDU_SHORTCUTS = {
+    "find": r"is\s+page\s+par\s+(?:dhundo|dhoondo|talash\s+karo)|page\s+par\s+talash\s+karo|(?:اس\s+)?صفحے\s+پر\s+تلاش\s+کرو",
+    "back": r"(?:wapas|peeche|peechay)\s+jao|(?:واپس|پیچھے)\s+جاؤ",
+    "forward": r"(?:aage|aagay)\s+jao|آگے\s+جاؤ",
+    "reload": rf"(?:page\s+)?refresh\s+{_UR_KARO}|dobara\s+load\s+{_UR_KARO}|(?:صفحہ\s+)?ریفریش\s+کرو",
+    "new_tab": r"(?:naya|nayi)\s+tab(?:\s+kholo)?|نیا\s+ٹیب(?:\s+کھولو)?",
+    "undo": rf"undo\s+{_UR_KARO}|انڈو\s+کرو",
+}
+_URDU_SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _URDU_SHORTCUTS.items()) + ")$", re.I)
+
+
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
@@ -182,6 +228,60 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+def _urdu_match(
+    low: str,
+    *,
+    last_scroll: tuple[float, int, int] | None,
+    now: float | None,
+    platform: str | None,
+    app: str | None,
+) -> tuple[bool, Intent | None]:
+    """(matched, intent) for an Urdu/Roman Urdu phrase. Matched with no intent
+    means the phrase is a browser shortcut outside a browser: it must not fall
+    through to another reading, so the caller returns None for the model."""
+    m = _URDU_SHORTCUT.match(low)
+    if m and m.lastgroup:
+        if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            return True, None
+        return True, Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    m = _URDU_SCROLL.match(low)
+    if m:
+        word = m.group(1) or m.group(2) or m.group(3)
+        down = word in ("نیچے",) or word.startswith(("neech", "niche"))
+        return True, Intent("scroll", dy=(1 if down else -1) * DEFAULT_NOTCHES * NOTCH_PX)
+    m = _URDU_PAGE.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        down = word == "نیچے" or word.startswith(("neech", "niche"))
+        return True, Intent("scroll", pages=1.0 if down else -1.0)
+    m = _URDU_TAB.match(low)
+    if m:
+        nxt = (m.group(1) or m.group(2)) in ("agla", "اگلا")
+        return True, Intent("press", keys=("control", "tab") if nxt else ("control", "shift", "tab"))
+    m = _URDU_ZOOM.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        zoom_in = word.startswith(("barha", "in", "بڑھ"))
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        return True, Intent("press", keys=(shortcut, "=" if zoom_in else "-"))
+    m = _URDU_CLICK.match(low)
+    if m:
+        modifier = m.group(1) or m.group(2)
+        if modifier in ("double", "ڈبل"):
+            return True, Intent("click", count=2)
+        if modifier in ("right", "رائٹ"):
+            return True, Intent("click", button="right")
+        return True, Intent("click")
+    m = _URDU_REPEAT.match(low)
+    if m:
+        if last_scroll is not None and now is not None:
+            t, dx, dy = last_scroll
+            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+                return True, Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) or "تھوڑا" in low else 1.0)
+        return True, None  # "dobara" with no scroll just before: the model decides
+    return False, None
 
 
 def match(
@@ -236,6 +336,24 @@ def match(
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+        # Urdu phrases are short; the length cap keeps padded pastes fast.
+        matched, intent = (
+            _urdu_match(low, last_scroll=last_scroll, now=now, platform=platform, app=app)
+            if len(low) <= 64
+            else (False, None)
+        )
+        if matched:
+            return intent
+
+    if verb in ("likho", "لکھو") and rest:
+        # Urdu "type": same rules as the English verb below.
+        q = _quoted(rest)
+        body = q if q is not None else rest
+        if q is None and (_ARTICLE.match(body) or _TASKY.search(body)):
+            return None
+        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+            return None
+        return Intent("type", text=body)
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -263,6 +381,22 @@ def match(
             or _ARTICLE.match(name)
             or _TASKY.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+        ):
+            return None
+        return Intent("open", text=name)
+
+    # Urdu "open" puts the verb last: "chrome kholo", "settings کھولو". The
+    # name gets the same checks as the English verb above.
+    if len(s) <= MAX_OPEN_CHARS + 8 and (kholo := re.fullmatch(r"(.+?)\s+(?:kholo|کھولو)", s, re.I)):
+        name = kholo[1].strip()
+        if (
+            not name
+            or len(name) > MAX_OPEN_CHARS
+            or len(name.split()) > 4
+            or not _OPEN_NAME.match(name)
+            or _ARTICLE.match(name)
+            or _TASKY.search(name)
+            or name.lower() in {"tab", "naya tab", "nayi tab", "page", "it", "this", "that"}
         ):
             return None
         return Intent("open", text=name)
