@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
@@ -169,6 +169,71 @@ def test_note_and_task_commands_update_store():
     titles = [t.title for t in brain.tasks.list()]
     assert titles == ["first job", "second job"]
     assert brain.tasks.notes() == ["the button is blue"]
+
+
+def test_read_only_turns_do_not_restart_the_response_timeout():
+    scripts = ["click 10 10\n", "wait 1\n", "click 20 20\n", 'done "selected"\n']
+    brain, _, backend, _ = make(scripts, dry_run=False, early_done_threshold=None, max_turns=4)
+    waits = []
+
+    async def run():
+        planner = asyncio.current_task()
+
+        async def wait_change_after(t, timeout, client_t=None):
+            if asyncio.current_task() is planner:  # exclude per-action timing observers
+                waits.append((t, timeout))
+
+        brain.ring.wait_change_after = wait_change_after
+        return await brain.run("select two items")
+
+    result = asyncio.run(run())
+    assert result.status == "done" and result.verified_p == 0.9
+    assert _clicks(backend) == 2
+    clicks = [t.dispatched_t for t in result.timings if t.command.startswith("click ")]
+    assert waits == [(t, brain.cfg.app_response_timeout_s) for t in clicks]
+    assert brain._last_dispatch_t == clicks[-1]  # still available to the replan watcher
+
+
+def test_cancel_during_post_click_settle_releases_held_input():
+    brain, provider, backend, _ = make(["hold shift\nclick 10 10\n"], dry_run=False, early_done_threshold=None)
+    planner = None
+    entered_settle = asyncio.Event()
+
+    async def wait_change_after(*args, **kwargs):
+        if asyncio.current_task() is planner:
+            assert sum(event.kind == "mouse_down" for event in backend.posted) == 1
+            entered_settle.set()
+            await asyncio.Future()
+
+    brain.ring.wait_change_after = wait_change_after
+
+    async def cancel_in_settle():
+        nonlocal planner
+        planner = asyncio.create_task(brain.run("select the item"))
+        await asyncio.wait_for(entered_settle.wait(), 2)
+        planner.cancel()
+        try:
+            await planner
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("planner cancellation did not propagate")
+
+    asyncio.run(cancel_in_settle())
+    assert len([event for event in backend.posted if event.kind == "mouse_down"]) == 1
+    assert len(provider.calls) == 1
+    assert brain.executor.held.keys == []
+    assert [(event.kind, event.key) for event in backend.posted][-1] == ("key_up", "shift")
+
+
+def test_done_without_input_does_not_wait_for_app_change():
+    brain, _, _, _ = make('done "finished"\n', dry_run=False, early_done_threshold=None)
+    brain.ring.wait_change_after = AsyncMock()
+
+    result = asyncio.run(brain.run("answer"))
+
+    assert result.status == "done"
+    brain.ring.wait_change_after.assert_not_awaited()
 
 
 def test_done_with_low_step_done_is_unverified_in_dry_run():
