@@ -63,6 +63,56 @@ fn is_red(p: &[u8]) -> bool {
     p[0] > 150 && p[1] < 100 && p[2] < 100
 }
 
+// A live /proc entry alone cannot prove ownership. Use a third client on
+// the fixture display and change its claim between two listings.
+fn check_window_owner(x: &X11, target: TargetBinding) -> Result<(), Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let create = |x, y, size| -> Result<u32, Box<dyn std::error::Error>> {
+        let id = conn.generate_id()?;
+        let class = WindowClass::INPUT_OUTPUT;
+        conn.create_window(0, id, root, x, y, size, size, 0, class, 0, &Default::default())?
+            .check()?;
+        conn.map_window(id)?.check()?;
+        Ok(id)
+    };
+    let id = create(0, 0, 20)?;
+    let atom = conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    let claim = |pids: &[u32]| conn.change_property32(PropMode::REPLACE, id, atom, AtomEnum::CARDINAL, pids);
+    let listed = || x.list().into_iter().find(|w| w.id == id).and_then(|w| w.pid);
+    let own = std::process::id();
+    claim(&[own])?.check()?;
+    assert_eq!(listed(), Some(own));
+    claim(&[target.pid])?.check()?;
+    assert_eq!(listed(), None, "another client claimed the target's pid");
+    claim(&[own, target.pid])?.check()?;
+    assert_eq!(listed(), None, "a truncated property cannot establish ownership");
+    claim(&[own])?.check()?;
+
+    // Simulate a window manager on the bare fixture display. An empty
+    // stacking list is authoritative, even with mapped root children.
+    let stacking = conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING")?.reply()?.atom;
+    let publish = |ids: &[u32]| conn.change_property32(PropMode::REPLACE, root, stacking, AtomEnum::WINDOW, ids);
+    publish(&[])?.check()?;
+    assert_eq!(listed(), None);
+    let frame = create(40, 30, 60)?;
+    conn.reparent_window(id, frame, 5, 6)?.check()?;
+    publish(&[id])?.check()?;
+    let client = x.list().into_iter().find(|w| w.id == id).unwrap();
+    assert_eq!(
+        (client.pid, client.frame, client.rect),
+        (Some(own), frame, [45, 36, 20, 20])
+    );
+    conn.destroy_window(frame)?.check()?;
+    assert_eq!(listed(), None, "the client disappeared between listings");
+    conn.delete_property(root, stacking)?.check()?;
+    Ok(())
+}
+
 #[test]
 fn xvfb_end_to_end() {
     if !enabled() {
@@ -73,6 +123,7 @@ fn xvfb_end_to_end() {
 
     // 1. Window list: both fixtures, owned by pid plus start time.
     let x = X11::connect().unwrap();
+    check_window_owner(&x, target).unwrap();
     let pointer_before = x.pointer().unwrap();
     let mut full = X11Capture::new(X11::connect().unwrap(), None).unwrap();
     let windows = full.windows();

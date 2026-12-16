@@ -44,7 +44,7 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 | Part | X11 | Wayland |
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
+| Private mode (fail closed) | The client checks `_NET_WM_PID` against XRes 1.2 and reads the process start time from /proc. It places only the target's own window pixmaps (Composite) on a black frame once Damage reports a full redraw after first redirect, map or resize. | ScreenCast portal, window source (the compositor streams that one window) |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |

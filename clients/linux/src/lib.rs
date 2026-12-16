@@ -3,11 +3,11 @@
 //! The session, protocol, safety and privacy rules come from
 //! `freefall-client-core`. This crate adds the Linux backends:
 //!
-//! - X11 ([`x11`]): full screen from the root window (the default); Private
-//!   mode pastes only the bound process's own window pixmaps (Composite,
-//!   `_NET_WM_PID` plus the /proc start time) onto a black frame, and fails
-//!   closed: a window shows only after the Damage extension reports the app
-//!   drew into it. Drive-mode input with XTest. Esc twice from XInput2 raw events.
+//! - X11 ([`x11`]) captures the root window by default. Private mode verifies
+//!   `_NET_WM_PID` with XRes 1.2 and checks the process start time in /proc.
+//!   It pastes only the bound process's window pixmaps (Composite) onto a
+//!   black frame, once Damage reports a full redraw. Drive-mode input uses
+//!   XTest. XInput2 raw events detect Esc twice.
 //! - Wayland ([`portal_dbus`]): the ScreenCast portal (monitor source for full
 //!   screen, window source for Private mode) with frames from PipeWire
 //!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
