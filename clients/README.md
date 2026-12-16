@@ -73,6 +73,13 @@ What has run where:
   and window capture through the ScreenCast portal and PipeWire against a
   loopback stub. Other portal backends (GNOME, KDE, wlroots) and the
   RemoteDesktop portal still need live runs.
+- Wayland full-screen persistence: full-screen non-drive sessions request
+  `persist_mode = 2` and save the portal's `restore_token` at
+  `$XDG_STATE_HOME/freefall/screencast-restore-token` (or
+  `$HOME/.local/state/freefall/screencast-restore-token`, mode `0600`) so later
+  runs skip the picker until revoked. Delete that file or set
+  `FREEFALL_NO_RESTORE_TOKEN=1` to pick again. Private and Drive modes never
+  use or save a restore token.
 - Wayland Private mode: requires the portal to report a window `source_type`
   (ScreenCast v3+); streams with a monitor or omitted `source_type` are refused.
   The portal still does not say which process owns the picked window, so the

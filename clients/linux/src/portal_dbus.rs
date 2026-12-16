@@ -7,7 +7,12 @@
 //! `pipewire` feature.
 
 use std::collections::HashMap;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -133,8 +138,35 @@ impl Portal {
         Self::session_handle(&r)
     }
 
+    fn select_sources(
+        &mut self,
+        handle: &ObjectPath<'_>,
+        private: bool,
+        cursor: bool,
+        persist: bool,
+        restore_token: Option<&str>,
+    ) -> Result<(), String> {
+        const SC: &str = "org.freedesktop.portal.ScreenCast";
+        let token = self.token();
+        let mut o = Options::new();
+        o.insert("handle_token", Value::from(token.as_str()));
+        o.insert("types", Value::from(portal::source_type(private)));
+        o.insert("multiple", Value::from(false));
+        if cursor {
+            o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        }
+        if persist {
+            o.insert("persist_mode", Value::from(portal::PERSIST_UNTIL_REVOKED));
+            if let Some(saved) = restore_token {
+                o.insert("restore_token", Value::from(saved));
+            }
+        }
+        self.request(SC, "SelectSources", &token, &(handle, o)).map(|_| ())
+    }
+
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
+    /// session). Shows the compositor's picker unless a saved restore token is
+    /// accepted for full-screen capture.
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
@@ -147,21 +179,24 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
-        let token = self.token();
-        let mut o = Options::new();
-        o.insert("handle_token", Value::from(token.as_str()));
-        o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+        let token_path = portal::allow_restore_token(private, remote)
+            .then(|| portal::restore_token_path(&|k| std::env::var(k).ok()))
+            .flatten();
+        let persist = token_path.is_some();
+        let saved_token = token_path.as_deref().and_then(load_restore_token);
+        let mut select_err = self.select_sources(&handle, private, true, persist, saved_token.as_deref());
+        if select_err.is_err() {
+            // Some backends lack embedded cursor support; keep persistence if enabled.
+            select_err = self.select_sources(&handle, private, false, persist, saved_token.as_deref());
         }
+        if select_err.is_err() && persist {
+            // Older ScreenCast portals (< v4) reject persist_mode / restore_token.
+            select_err = self.select_sources(&handle, private, true, false, None);
+        }
+        if select_err.is_err() && persist {
+            select_err = self.select_sources(&handle, private, false, false, None);
+        }
+        select_err?;
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
@@ -170,6 +205,12 @@ impl Portal {
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private {
             portal::validate_private_source(&stream)?;
+        }
+        if let Some(path) = token_path.as_deref() {
+            match parse_restore_token(&results) {
+                Some(new_token) => save_restore_token(path, &new_token),
+                None => clear_restore_token(path),
+            }
         }
         let fd: OwnedFd = self
             .conn
@@ -191,6 +232,61 @@ impl Portal {
             fd: Some(fd),
         })
     }
+}
+
+fn parse_restore_token(results: &HashMap<String, OwnedValue>) -> Option<String> {
+    let raw = results.get("restore_token")?;
+    let val = if let Value::Value(inner) = &**raw {
+        &**inner
+    } else {
+        &**raw
+    };
+    match val {
+        Value::Str(s) => portal::sanitize_restore_token(s.as_str()),
+        _ => None,
+    }
+}
+
+fn load_restore_token(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > (portal::MAX_RESTORE_TOKEN_LEN + 64) as u64 {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    portal::sanitize_restore_token(&raw)
+}
+
+fn save_restore_token(path: &Path, token: &str) {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let Some(token) = portal::sanitize_restore_token(token) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if DirBuilder::new().recursive(true).mode(0o700).create(parent).is_err() {
+        return;
+    }
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".screencast-restore-token.{}.{seq}.tmp", std::process::id()));
+    let write_ok = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(token.as_bytes())?;
+            f.sync_all()
+        })
+        .is_ok();
+    if !write_ok || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn clear_restore_token(path: &Path) {
+    let _ = fs::remove_file(path);
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {
@@ -557,4 +653,51 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         })
         .map_err(|err| format!("shortcut thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_loads_replaces_and_clears_restore_token_safely() {
+        let root = std::env::temp_dir().join(format!("freefall-portal-token-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("freefall");
+        let path = dir.join("screencast-restore-token");
+
+        assert_eq!(load_restore_token(&path), None);
+        save_restore_token(&path, "token-one");
+        assert_eq!(load_restore_token(&path), Some("token-one".into()));
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Atomic replacement updates the token.
+        save_restore_token(&path, "token-two");
+        assert_eq!(load_restore_token(&path), Some("token-two".into()));
+
+        // Symlinks are refused when reading.
+        let link = dir.join("token-link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(load_restore_token(&link), None);
+
+        // Clearing removes the file cleanly.
+        clear_restore_token(&path);
+        assert_eq!(load_restore_token(&path), None);
+
+        // Parsing portal response results accepts valid strings and rejects bad ones.
+        let mut results = HashMap::new();
+        results.insert(
+            "restore_token".to_string(),
+            OwnedValue::try_from(Value::from("abc-123")).unwrap(),
+        );
+        assert_eq!(parse_restore_token(&results), Some("abc-123".into()));
+        results.insert(
+            "restore_token".to_string(),
+            OwnedValue::try_from(Value::from("bad\ntoken")).unwrap(),
+        );
+        assert_eq!(parse_restore_token(&results), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
