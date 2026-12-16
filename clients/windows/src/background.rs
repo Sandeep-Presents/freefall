@@ -128,7 +128,33 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
                 out.push(Msg::Key { msg, vk });
             }
             PlannedEvent::Unicode { text } => {
-                out.extend(keys::utf16_units(text).into_iter().map(|unit| Msg::Char { unit }));
+                let normalized = text.replace("\r\n", "\n");
+                let mut buf = [0u16; 2];
+                for ch in normalized.chars() {
+                    if ch == '\n' || ch == '\r' {
+                        out.push(Msg::Key {
+                            msg: WM_KEYDOWN,
+                            vk: keys::VK_RETURN,
+                        });
+                        out.push(Msg::Key {
+                            msg: WM_KEYUP,
+                            vk: keys::VK_RETURN,
+                        });
+                    } else if ch == '\t' {
+                        out.push(Msg::Key {
+                            msg: WM_KEYDOWN,
+                            vk: keys::VK_TAB,
+                        });
+                        out.push(Msg::Key {
+                            msg: WM_KEYUP,
+                            vk: keys::VK_TAB,
+                        });
+                    } else {
+                        for &mut unit in ch.encode_utf16(&mut buf) {
+                            out.push(Msg::Char { unit });
+                        }
+                    }
+                }
             }
             PlannedEvent::Sleep { ms } => out.push(Msg::Sleep { ms: *ms }),
         }
@@ -269,5 +295,37 @@ mod tests {
         assert_eq!(point_lparam(-1, 0), 0x0000_FFFF);
         assert_eq!(key_lparam(WM_KEYDOWN, 0x1C, false), 0x001C_0001);
         assert_eq!(key_lparam(WM_KEYUP, 0x1C, false) as u32, 0xC01C_0001);
+    }
+
+    #[test]
+    fn unicode_newlines_and_tabs_emit_key_messages() {
+        let got = messages(&[PlannedEvent::Unicode {
+            text: "a\r\nb\tc".into(),
+        }])
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![
+                Msg::Char { unit: b'a' as u16 },
+                Msg::Key {
+                    msg: WM_KEYDOWN,
+                    vk: keys::VK_RETURN
+                },
+                Msg::Key {
+                    msg: WM_KEYUP,
+                    vk: keys::VK_RETURN
+                },
+                Msg::Char { unit: b'b' as u16 },
+                Msg::Key {
+                    msg: WM_KEYDOWN,
+                    vk: keys::VK_TAB
+                },
+                Msg::Key {
+                    msg: WM_KEYUP,
+                    vk: keys::VK_TAB
+                },
+                Msg::Char { unit: b'c' as u16 },
+            ]
+        );
     }
 }

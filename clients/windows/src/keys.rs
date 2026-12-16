@@ -18,6 +18,8 @@ use freefall_client_core::plan::{Held, PlannedEvent};
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 pub const KEYEVENTF_UNICODE: u32 = 0x0004;
+pub const VK_TAB: u16 = 0x09;
+pub const VK_RETURN: u16 = 0x0D;
 pub const MOUSEEVENTF_MOVE: u32 = 0x0001;
 pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
@@ -428,17 +430,47 @@ pub fn records_with(
             PlannedEvent::Unicode { text } => {
                 // UTF-16 units straight to the window: the clipboard and the
                 // user's layout stay untouched; surrogate pairs included.
-                for unit in utf16_units(text) {
-                    out.push(Record::Key {
-                        vk: 0,
-                        scan: unit,
-                        flags: KEYEVENTF_UNICODE,
-                    });
-                    out.push(Record::Key {
-                        vk: 0,
-                        scan: unit,
-                        flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    });
+                // Control characters (\n, \r, \t) use virtual keys so Windows
+                // controls treat them as Enter/Tab rather than raw LF/TAB.
+                let normalized = text.replace("\r\n", "\n");
+                let mut buf = [0u16; 2];
+                for ch in normalized.chars() {
+                    if ch == '\n' || ch == '\r' {
+                        out.push(Record::Key {
+                            vk: VK_RETURN,
+                            scan: 0,
+                            flags: 0,
+                        });
+                        out.push(Record::Key {
+                            vk: VK_RETURN,
+                            scan: 0,
+                            flags: KEYEVENTF_KEYUP,
+                        });
+                    } else if ch == '\t' {
+                        out.push(Record::Key {
+                            vk: VK_TAB,
+                            scan: 0,
+                            flags: 0,
+                        });
+                        out.push(Record::Key {
+                            vk: VK_TAB,
+                            scan: 0,
+                            flags: KEYEVENTF_KEYUP,
+                        });
+                    } else {
+                        for &mut unit in ch.encode_utf16(&mut buf) {
+                            out.push(Record::Key {
+                                vk: 0,
+                                scan: unit,
+                                flags: KEYEVENTF_UNICODE,
+                            });
+                            out.push(Record::Key {
+                                vk: 0,
+                                scan: unit,
+                                flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            });
+                        }
+                    }
                 }
             }
             PlannedEvent::Sleep { ms } => out.push(Record::Sleep { ms: *ms }),
@@ -769,6 +801,72 @@ mod tests {
                 false
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn unicode_newlines_and_tabs_emit_virtual_keys() {
+        let got = records(
+            &[PlannedEvent::Unicode {
+                text: "a\r\nb\tc".into(),
+            }],
+            [0, 0, 1920, 1080],
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![
+                Record::Key {
+                    vk: 0,
+                    scan: b'a' as u16,
+                    flags: KEYEVENTF_UNICODE
+                },
+                Record::Key {
+                    vk: 0,
+                    scan: b'a' as u16,
+                    flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                },
+                Record::Key {
+                    vk: VK_RETURN,
+                    scan: 0,
+                    flags: 0
+                },
+                Record::Key {
+                    vk: VK_RETURN,
+                    scan: 0,
+                    flags: KEYEVENTF_KEYUP
+                },
+                Record::Key {
+                    vk: 0,
+                    scan: b'b' as u16,
+                    flags: KEYEVENTF_UNICODE
+                },
+                Record::Key {
+                    vk: 0,
+                    scan: b'b' as u16,
+                    flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                },
+                Record::Key {
+                    vk: VK_TAB,
+                    scan: 0,
+                    flags: 0
+                },
+                Record::Key {
+                    vk: VK_TAB,
+                    scan: 0,
+                    flags: KEYEVENTF_KEYUP
+                },
+                Record::Key {
+                    vk: 0,
+                    scan: b'c' as u16,
+                    flags: KEYEVENTF_UNICODE
+                },
+                Record::Key {
+                    vk: 0,
+                    scan: b'c' as u16,
+                    flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                },
+            ]
         );
     }
 }
