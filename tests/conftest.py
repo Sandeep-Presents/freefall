@@ -45,7 +45,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     # tests/test_data_dir.py
     "tests/test_data_dir.py::test_brain_still_refuses_a_dir_others_could_write": POSIX_MODES,
     "tests/test_data_dir.py::test_brain_tightens_a_dir_others_could_only_read": POSIX_MODES,
-    "tests/test_data_dir.py::test_cli_then_brain_works_on_a_fresh_home": "Path.home() on Windows ignores the HOME the test sets",
     "tests/test_data_dir.py::test_task_store_creates_a_private_data_dir": POSIX_MODES,
     # tests/test_elements.py
     "tests/test_elements.py::test_denied_element_text_never_reaches_the_client": TMP_PATH,

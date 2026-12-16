@@ -1,4 +1,9 @@
-"""~/.freefall holds the brain's control socket, so it must stay private (0700)."""
+"""~/.freefall holds the brain's control socket, so it must stay private (0700).
+
+On Windows the control channel is a token file instead, and ~/.freefall is
+protected by the user profile's ACLs, not mode bits (see freefall.server)."""
+
+import sys
 
 import pytest
 
@@ -13,6 +18,7 @@ def mode(path):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Path.home() on Windows
     return tmp_path
 
 
@@ -23,7 +29,8 @@ def test_task_store_creates_a_private_data_dir(home):
 
 def test_cli_then_brain_works_on_a_fresh_home(home):
     TaskStore(home / ".freefall" / "tasks.sqlite").close()
-    assert socket_path(8765) == home / ".freefall" / "control-8765.sock"
+    name = "control-8765.json" if sys.platform == "win32" else "control-8765.sock"
+    assert socket_path(8765) == home / ".freefall" / name
 
 
 def test_brain_tightens_a_dir_others_could_only_read(home):
