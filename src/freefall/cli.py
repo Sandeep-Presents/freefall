@@ -1078,19 +1078,22 @@ def cmd_run(args) -> int:
         return 130
 
 
+def emit(text: str, *, file: TextIO | None = None) -> None:
+    # Redirected Windows streams can have a narrower encoding than the terminal.
+    if file is None:
+        file = sys.stdout
+    try:
+        print(text, file=file)
+    except UnicodeEncodeError:
+        safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
+        print(safe, file=file)
+
+
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
-
-    def emit(text: str, *, file: TextIO = sys.stdout) -> None:
-        # Redirected Windows streams may use a code page that can't represent the log.
-        try:
-            print(text, file=file)
-        except UnicodeEncodeError:
-            safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
-            print(safe, file=file)
 
     path = Path(args.run)
     if path.is_dir():
@@ -1211,7 +1214,7 @@ def cmd_models(args) -> int:
     for m in models:
         mark = "  tested with Freefall" if m.tested else ""
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
-        print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
+        emit(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
         print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0

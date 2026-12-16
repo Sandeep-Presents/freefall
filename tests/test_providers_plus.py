@@ -6,8 +6,10 @@ connection fails the test (`offline`)."""
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import socket
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -382,6 +384,22 @@ def test_models_command_lists_only_qualifying_models(offline, server, monkeypatc
     data = json.loads(capsys.readouterr().out)
     assert data["vendor"] == "vercel" and [m["id"] for m in data["models"]] == ["openai/gpt-6-luna", "xai/grok-vision"]
     assert all(m["vision"] and m["tools"] for m in data["models"]) and data["source"] == "network"
+
+
+@pytest.mark.parametrize(("encoding", "expected"), [("cp1252", r"org/\u6a21\u578b"), ("utf-8", "org/模型")])
+def test_models_keeps_listing_after_a_unicode_id(offline, tmp_path, monkeypatch, encoding, expected):
+    models = [catalog.Model(name, name, True, True) for name in ("org/模型", "org/next")]
+    cat = catalog.Catalog("openrouter", models, 1700000000, "cache")
+    monkeypatch.setattr(catalog, "load", lambda *a, **kw: cat)
+    conf = tmp_path / "c.toml"
+    conf.write_text("", encoding="utf-8")
+    buf = io.BytesIO()
+    stream = io.TextIOWrapper(buf, encoding=encoding, write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["models", "--config", str(conf), "--provider", "openrouter"]) == 0
+    output = buf.getvalue().decode(encoding)
+    assert expected in output
+    assert "openrouter:org/next" in output
 
 
 def test_committed_tested_list_is_valid():
