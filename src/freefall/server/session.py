@@ -20,6 +20,7 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stream import Recording as AudioRecording
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -237,6 +238,9 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self._stt = None
+        self._recording = None
+        self._recording_cleanup = set()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -489,7 +493,21 @@ class Session:
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
-            self.feed_early(payload)
+            if split_spec(self.cfg.stt) == ("gigaam", "v4-stream"):
+                try:
+                    if self._recording is None:
+                        self._recording = AudioRecording(
+                            self._speech_backend(), 24000, max_bytes=24000 * 2 * MAX_TALK_S
+                        )
+                    self._recording.push(payload)
+                except RuntimeError as exc:
+                    self.drop_audio()
+                    raise ValueError("GigaAM streaming unavailable") from exc
+                except Exception:
+                    self.drop_audio()
+                    raise
+            else:
+                self.feed_early(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -541,31 +559,56 @@ class Session:
             seq=seq,
         )
 
+    def _close_recording_soon(self, recording):
+        """Close a detached recording and always retrieve cleanup failures."""
+        task = asyncio.create_task(recording.close())
+        self._recording_cleanup.add(task)
+
+        def done(task):
+            self._recording_cleanup.discard(task)
+            if not task.cancelled() and (exc := task.exception()) is not None:
+                log(f"audio recording cleanup failed: {type(exc).__name__}: {exc}")
+
+        task.add_done_callback(done)
+
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        if self._recording is not None:
+            recording, self._recording = self._recording, None
+            self._close_recording_soon(recording)
         if self.early is not None:
             self.early.cancel()
             self.early = None
+
+    def _speech_backend(self):
+        vendor, model = split_spec(self.cfg.stt)
+        if vendor != "gigaam":
+            return make_stt(self.cfg.stt, self.cfg)
+        if self._stt is None or self._stt.name != f"{vendor}:{model}":
+            self._stt = make_stt(self.cfg.stt, self.cfg)
+        return self._stt
 
     def feed_early(self, payload):
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(self._speech_backend(), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    async def listen(self, pcm, early=None, recording=None):
         try:
             failure = None
             text = None
-            if early is not None:
+            if recording is not None:
+                text = await recording.finish() if heard_speech(pcm, 24000) else ""
+            elif early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
                 text = await early.take()
@@ -573,10 +616,13 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                if not heard_speech(pcm, 24000):
+                    text = ""
+                else:
+                    text = await self._speech_backend().transcribe(pcm, 24000)
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            text = instant.spoken_app_name(clean_transcript(text))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -678,7 +724,12 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                recording, self._recording = self._recording, None
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, recording))
+                if recording is not None:
+                    # A stop can cancel listen before its coroutine runs at all.
+                    # Tie ownership to task completion so that recording still closes.
+                    self.transcription.add_done_callback(lambda _task: self._close_recording_soon(recording))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -1444,6 +1495,8 @@ class Session:
                 # hold that send for tens of seconds: stop waits for it only briefly.
                 waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
+            if self._recording_cleanup:
+                await asyncio.gather(*tuple(self._recording_cleanup), return_exceptions=True)
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)

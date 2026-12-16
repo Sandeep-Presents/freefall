@@ -44,6 +44,16 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("Another page, please", "scroll", dict(pages=1.0)),
         ("one more page", "scroll", dict(pages=1.0)),
         ("next tab", "press", dict(keys=("control", "tab"))),
+        ("Следующая вкладка.", "press", dict(keys=("control", "tab"))),
+        ("Предыдущая вкладка!", "press", dict(keys=("control", "shift", "tab"))),
+        ("Прокрути вверх", "scroll", dict(dy=-360)),
+        ("Прокрути вниз.", "scroll", dict(dy=360)),
+        ("Прокрутим вверх.", "scroll", dict(dy=-360)),
+        ("Прокрутим вниз.", "scroll", dict(dy=360)),
+        ("Увеличь масштаб", "press", dict(keys=("cmd", "="))),
+        ("Уменьши масштаб", "press", dict(keys=("cmd", "-"))),
+        ('type "Следующая вкладка"', "type", dict(text="Следующая вкладка")),
+        ('type "Открой гитхаб десктоп"', "type", dict(text="Открой гитхаб десктоп")),
         ("go to the previous tab", "press", dict(keys=("control", "shift", "tab"))),
         ("zoom in", "press", dict(keys=("cmd", "="))),
         ("zoom out", "press", dict(keys=("cmd", "-"))),
@@ -73,6 +83,9 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("type\thello", "type", dict(text="hello")),
         ("type\u00a0hello", "type", dict(text="hello")),
         ("open Safari", "open", dict(text="Safari")),
+        ("Открой Гитхаб Десктоп", "open", dict(text="GitHub Desktop")),
+        ("Запусти гугл хром", "open", dict(text="Google Chrome")),
+        ("Открой Telegram", "open", dict(text="Telegram")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
@@ -97,6 +110,17 @@ def test_grammar_matches(text, kind, extra):
         "type thanks, see you then",
         "press the blue button",
         "scroll down and click buy",
+        "Прокрути вниз и нажми Купить",
+        "Не прокрути вниз",
+        "Следующая вкладка?",
+        "Открой гитхаб десктоп и нажми Commit",
+        "Открой телеграм?",
+        "Не открой телеграм",
+        "Она сказала: открой телеграм",
+        '"Открой телеграм"',
+        "Введи текст открой телеграм",
+        "Открой неизвестное приложение",
+        "Открой telegram; buy now",
         "scroll down 500",
         "click the Send button",
         "again",  # no scroll yet
@@ -509,3 +533,43 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+@pytest.mark.parametrize(
+    "spoken, expected",
+    [
+        ("Открой в браузере гитап десктоп.", "Открой в браузере GitHub Desktop."),
+        ("Открой GitHub десктоп", "Открой GitHub Desktop"),
+        ("Запустите приложение Гугл Хром!", "Запустите приложение Google Chrome!"),
+        ("Пожалуйста, открой сафари.", "Пожалуйста, открой Safari."),
+        ("Найди ви эс код", "Найди VS Code"),
+        ("Открой гитхаб дисктоп.", "Открой GitHub Desktop."),
+        ("Открой Гуглохром.", "Открой Google Chrome."),
+        ("Запусти Телеграмм.", "Запусти Telegram."),
+        ("Запусти Фаерфокс.", "Запусти Firefox."),
+        ("Открой Фигму.", "Открой Figma."),
+        ("Открой Спотифой.", "Открой Spotify."),
+        ("Открой с Потифой.", "Открой Spotify."),
+    ],
+)
+def test_app_names_in_russian_commands(spoken, expected):
+    assert instant.spoken_app_name(spoken) == expected
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "Напиши «открой гитхаб десктоп».",
+        "Введи телеграм",
+        "Не открывай сафари.",
+        "Открой телеграм и напиши Анне.",
+        "Открой GitHub Desktop.",
+        "Открой неизвестное",
+        "Открой папку гитхаб",
+        "Открой сафари?",
+        "Open Telegram",
+        "Мы обсуждали сафари.",
+    ],
+)
+def test_dont_rewrite_dictation_or_ambiguous_names(spoken):
+    assert instant.spoken_app_name(spoken) == spoken
