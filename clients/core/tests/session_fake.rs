@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::AxAction;
-use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::fakes::SpeechCall::{Speak, Stop};
+use freefall_client_core::fakes::{self, FakeHandles, FakeSpeech, SpeechCalls};
 use freefall_client_core::media;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
@@ -898,4 +899,113 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
+}
+
+fn spoken_session() -> (Client<MemTransport>, Brain, SpeechCalls) {
+    let (client, brain, _) = session(Mode::DryRun, false);
+    let voice = FakeSpeech::default();
+    let calls = voice.calls.clone();
+    (client.with_speech(Some(Box::new(voice))), brain, calls)
+}
+
+#[test]
+fn say_lines_are_spoken_and_a_new_request_stops_speech() {
+    // #161: `say` replies reach the attached voice, and a fresh request
+    // retires the reply still playing.
+    let (mut c, mut brain, calls) = spoken_session();
+    brain.say("say", json!({"text": "It is the blue button"}));
+    c.pump(T).unwrap();
+    assert_eq!(*calls.borrow(), [Speak("It is the blue button".into())]);
+    c.send_text("then what?").unwrap();
+    brain.expect("input.text.append");
+    assert_eq!(*calls.borrow(), [Speak("It is the blue button".into()), Stop]);
+}
+
+#[test]
+fn double_escape_stops_speech_at_once() {
+    let (mut c, mut brain, calls) = spoken_session();
+    brain.say("say", json!({"text": "reading a long answer"}));
+    c.pump(T).unwrap();
+    assert_eq!(calls.borrow().len(), 1);
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
+    brain.say("say", json!({"text": "late reply"}));
+    c.pump(T).unwrap();
+    assert_eq!(*calls.borrow(), [Speak("reading a long answer".into()), Stop]);
+    assert_eq!(c.said, ["reading a long answer", "late reply"]);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+}
+
+#[test]
+fn only_a_stop_for_the_current_task_silences_its_reply() {
+    let (mut c, mut brain, calls) = spoken_session();
+    let task = |id, state: &str| json!({"task_id": id, "state": state, "title": "test"});
+    brain.say("task.updated", task(2, "active"));
+    brain.say("say", json!({"text": "reply"}));
+    brain.say("task.updated", task(1, "stopped"));
+    brain.say("task.updated", task(2, "stopped"));
+    brain.say("say", json!({"text": "late"}));
+    brain.say("task.updated", task(3, "active"));
+    brain.say("say", json!({"text": "new reply"}));
+    for _ in 0..3 {
+        c.pump(T).unwrap();
+    }
+    assert_eq!(*calls.borrow(), [Speak("reply".into())]);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["reply", "late"]);
+    assert_eq!(*calls.borrow(), [Speak("reply".into()), Stop]);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("reply".into()), Stop, Speak("new reply".into())]
+    );
+}
+
+#[test]
+fn blank_say_lines_are_not_spoken_and_failures_never_end_the_session() {
+    for available in [false, true] {
+        let (client, other) = mem_pair();
+        let mut brain = Brain(other);
+        let voice = FakeSpeech {
+            fail_next: true,
+            ..Default::default()
+        };
+        let calls = voice.calls.clone();
+        let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0)
+            .with_speech(available.then_some(Box::new(voice)));
+        brain.say("say", json!({"text": "   "}));
+        brain.say("say", json!({"text": "one"}));
+        brain.say("say", json!({"text": "two"}));
+        for _ in 0..3 {
+            c.pump(T).unwrap();
+        }
+        assert_eq!(c.said, ["   ", "one", "two"]);
+        drop(c);
+        if available {
+            assert_eq!(*calls.borrow(), [Speak("two".into()), Stop]);
+        } else {
+            assert!(calls.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn speech_is_opt_in_and_off_by_default() {
+    use freefall_client_core::runner::{Tts, parse_args};
+    let args = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(args(&["--fake"]).unwrap().tts, None);
+    assert!(!args(&["--fake"]).unwrap().system_speech());
+    assert_eq!(args(&["--tts", "system"]).unwrap().tts, Some(Tts::System));
+    assert!(args(&["--tts", "system"]).unwrap().system_speech());
+    assert_eq!(args(&["--tts", "off"]).unwrap().tts, Some(Tts::Off));
+    assert!(!args(&["--tts", "off"]).unwrap().system_speech());
+    assert!(args(&["--tts"]).is_err());
+    assert!(args(&["--tts", "cloud"]).is_err());
 }

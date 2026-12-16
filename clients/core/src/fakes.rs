@@ -2,11 +2,11 @@
 //! recorder. They run on any OS and never touch the real screen, pointer or
 //! keyboard, so the whole client is testable on a Mac.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Speech};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -171,6 +171,44 @@ pub struct FakeProbe {
 impl ProcessProbe for FakeProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         self.alive.borrow().get(&pid).copied()
+    }
+}
+
+/// One call the session made to the fake voice, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechCall {
+    Speak(String),
+    Stop,
+}
+
+pub type SpeechCalls = Rc<RefCell<Vec<SpeechCall>>>;
+
+/// Records queued replies instead of making sound, so tests assert speech
+/// without audio. Playback never finishes on its own: a test clears
+/// `playing` to model the queue draining.
+#[derive(Default)]
+pub struct FakeSpeech {
+    pub calls: Rc<RefCell<Vec<SpeechCall>>>,
+    pub playing: Rc<Cell<bool>>,
+    /// The next `speak` fails, modelling an engine that cannot start.
+    pub fail_next: bool,
+}
+
+impl Speech for FakeSpeech {
+    fn speak(&mut self, text: &str) -> Result<(), String> {
+        if std::mem::take(&mut self.fail_next) {
+            return Err("fake speech failed".into());
+        }
+        self.calls.borrow_mut().push(SpeechCall::Speak(text.into()));
+        self.playing.set(true);
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.calls.borrow_mut().push(SpeechCall::Stop);
+        self.playing.set(false);
+    }
+    fn speaking(&self) -> bool {
+        self.playing.get()
     }
 }
 

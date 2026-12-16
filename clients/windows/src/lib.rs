@@ -24,6 +24,7 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+mod speech;
 pub mod uia;
 pub mod winlist;
 
@@ -64,7 +65,7 @@ pub fn main() -> i32 {
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+        runner::run_with_speech(CLIENT_NAME, &a, backends, RunHooks::fake(), speech::system, print)
     } else {
         eprintln!("{}", disclosure(&a));
         real(&a, print)
@@ -84,7 +85,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    runner::run_with_speech(CLIENT_NAME, a, backends, hooks, speech::system, output)
 }
 
 #[cfg(not(windows))]

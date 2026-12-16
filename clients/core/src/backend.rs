@@ -83,6 +83,21 @@ pub trait Input {
     }
 }
 
+/// Local spoken `say` replies, attached to a session separately from the
+/// required OS backends (see `Client::with_speech`): a platform with no
+/// speech engine simply attaches none and replies print only. Lines queue
+/// in order; only the one-shot CLI waits for playback, after the task has
+/// finished, and a cancelled session never waits for the queue.
+pub trait Speech {
+    /// Queue one line after any already queued and return at once, without
+    /// waiting for audio. Blank lines are the caller's to skip.
+    fn speak(&mut self, text: &str) -> Result<(), String>;
+    /// Interrupt the line playing and discard everything queued. Idempotent.
+    fn stop(&mut self);
+    /// True while a line is playing or queued, including engine startup.
+    fn speaking(&self) -> bool;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,

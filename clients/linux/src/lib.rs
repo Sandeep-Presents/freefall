@@ -36,6 +36,7 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod speech;
 pub mod target;
 pub mod windows;
 
@@ -101,7 +102,14 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
     };
-    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+    runner::run_with_speech(
+        CLIENT_NAME,
+        a,
+        real.backends,
+        hooks,
+        speech::SystemSpeech::system,
+        output,
+    )
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -124,7 +132,14 @@ pub fn main() -> i32 {
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+        runner::run_with_speech(
+            CLIENT_NAME,
+            &a,
+            backends,
+            RunHooks::fake(),
+            speech::SystemSpeech::system,
+            print,
+        )
     } else {
         eprintln!("{}", disclosure(&a));
         run_real(&a, print)
