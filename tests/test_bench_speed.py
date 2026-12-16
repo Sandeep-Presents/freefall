@@ -64,6 +64,31 @@ def args(tmp_path, **kw):
     return SimpleNamespace(**base)
 
 
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--runs", "0"),
+        ("--runs", "-1"),
+        ("--timeout", "0"),
+        ("--busy-ms", "0"),
+        ("--ttft-ms", "nan"),
+        ("--exec-ms", "-1"),
+        ("--jitter", "inf"),
+        ("--endpoint", "release:"),
+        ("--endpoint", "release:later"),
+        ("--endpoint", "release:1e999"),
+    ],
+)
+def test_invalid_settings_exit_before_writing_a_report(bench, tmp_path, monkeypatch, capsys, flag, value):
+    scratch = tmp_path / "results"
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--scratch", str(scratch), flag, value])
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+    assert not scratch.exists()
+
+
 def test_every_scenario_has_its_fixture_and_speech_ends_inside_it(bench):
     for name in bench.SCENARIOS:
         pcm = bench.load_pcm(name)

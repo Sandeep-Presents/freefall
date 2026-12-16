@@ -45,6 +45,7 @@ import argparse
 import array
 import asyncio
 import json
+import math
 import os
 import platform
 import random
@@ -774,8 +775,26 @@ def main() -> int:
         help="end of speech only: replay every fixture (plus a fan and a cough) through the energy endpoint",
     )
     args = ap.parse_args()
-    if not args.endpoint == "vad" and not args.endpoint.startswith("release:"):
-        ap.error("--endpoint is vad or release:MS")
+    if args.runs < 1:
+        ap.error("--runs must be at least 1")
+    for name in ("timeout", "busy_ms"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value <= 0:
+            ap.error(f"--{name.replace('_', '-')} must be positive and finite")
+    for name in ("stt_ms", "ttft_ms", "decide_ms", "exec_ms", "render_ms", "ax_ms", "codex_start_ms"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value < 0:
+            ap.error(f"--{name.replace('_', '-')} must be non-negative and finite")
+    if not 0 <= args.jitter <= 1:
+        ap.error("--jitter must be a fraction between 0 and 1")
+    if args.endpoint != "vad":
+        kind, _, delay = args.endpoint.partition(":")
+        try:
+            release_ms = float(delay)
+        except ValueError:
+            ap.error("--endpoint is vad or release:MS")
+        if kind != "release" or not math.isfinite(release_ms) or release_ms < 0:
+            ap.error("--endpoint is vad or release:MS with a finite, non-negative delay")
     import freefall
 
     print(f"brain from {Path(freefall.__file__).parent}")
