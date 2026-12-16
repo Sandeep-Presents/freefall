@@ -92,7 +92,8 @@ def test_gemini_stream(mock, monkeypatch):
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
 
 
-def test_openrouter_and_compatible(mock, monkeypatch):
+@pytest.mark.parametrize("vendor,port", [("ollama", 11434), ("lmstudio", 1234), ("vllm", 8000), ("rapid-mlx", 8000)])
+def test_openrouter_and_compatible(mock, monkeypatch, vendor, port):
     seen = mock(
         lambda r: sse(
             [
@@ -109,9 +110,12 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
-    local = get_provider("ollama:llava", cfg)
-    collect(local, images=())
-    assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
+    monkeypatch.delenv("OPENAI_COMPATIBLE_API_KEY", raising=False)
+    local = get_provider(f"{vendor}:llava", cfg)
+    assert local.name == f"{vendor}:llava"
+    assert "".join(collect(local, images=())) == "wait 5\n"
+    assert seen[1].method == "POST"
+    assert str(seen[1].url) == f"http://localhost:{port}/v1/chat/completions"
     assert "authorization" not in seen[1].headers
 
 
@@ -291,7 +295,7 @@ def test_working_folder_config_only_adds_capture_exclusions(tmp_path, monkeypatc
 def test_base_urls_refuse_credentials_and_remote_cleartext(monkeypatch):
     monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
     cfg = Config()
-    for vendor in ("openai", "ollama", "lmstudio", "vllm", "openai-compatible"):
+    for vendor in ("openai", "ollama", "lmstudio", "vllm", "rapid-mlx", "openai-compatible"):
         cfg.base_url(vendor)  # every default passes
     for url in ("http://127.0.0.1:8000/v1", "http://[::1]:8000/v1", "https://api.example.com/v1/"):
         cfg.base_urls["x"] = url

@@ -11,6 +11,7 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/v1/models"
         port = request.url.port
         if port == 11434:
             return httpx.Response(200, json={"object": "list", "data": [{"id": "llama3"}]})
@@ -25,6 +26,7 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
     assert status["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
     assert status["lmstudio"] == f"HTTP 403 ({cfg.base_url('lmstudio')})"
     assert status["vllm"] == f"unexpected response ({cfg.base_url('vllm')})"
+    assert status["rapid-mlx"] == f"unexpected response ({cfg.base_url('rapid-mlx')})"
 
 
 def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):

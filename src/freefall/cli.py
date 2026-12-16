@@ -71,6 +71,7 @@ def _key_vendor(spec: str) -> str | None:
         "ollama",
         "lmstudio",
         "vllm",
+        "rapid-mlx",
         "openai-compatible",
         "whisper-local",
         "chatgpt",
@@ -240,7 +241,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in ("ollama", "lmstudio", "vllm", "rapid-mlx"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -259,6 +260,7 @@ LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    "rapid-mlx": ("Rapid-MLX", "rapid-mlx serve <model>"),
 }
 
 

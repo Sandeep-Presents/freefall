@@ -435,10 +435,14 @@ def test_ollama_is_detected_by_spec_or_its_loopback_port():
     assert is_ollama("openai-compatible", "http://127.0.0.1:11434/v1")
     assert is_ollama("openai-compatible", "http://localhost:11434/v1")
     assert not is_ollama("openai-compatible", "http://127.0.0.1:8000/v1")
-    assert not is_ollama("lmstudio", "http://localhost:1234/v1")
     assert not is_ollama("openai-compatible", "https://example.com:11434/v1")
-    # Other compatible servers get no Ollama fields.
-    p = get_provider("lmstudio:qwen", Config())
+
+
+@pytest.mark.parametrize("vendor", ["lmstudio", "vllm", "rapid-mlx"])
+def test_other_compatible_servers_get_no_ollama_fields(vendor):
+    cfg = Config()
+    assert not is_ollama(vendor, cfg.base_url(vendor))
+    p = get_provider(f"{vendor}:qwen", cfg)
     body = p.payload([Message("user", "hi")], [], 10)
     assert "think" not in body and "reasoning_effort" not in body
 

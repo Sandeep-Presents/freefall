@@ -3,8 +3,8 @@
 Order, cheapest first:
 1. the accessibility tree from the client (zero model cost, a few ms);
 2. a grounding model on the newest frame (configurable: Gemini computer use,
-   any vision model through a provider spec, or a local MLX/LM Studio server
-   through `openai-compatible:` / `lmstudio:`).
+   any vision model through a provider spec, or a local server through
+   `openai-compatible:`, `lmstudio:`, or `rapid-mlx:`).
 
 The live model never sends raw coordinates it is unsure of: it names the
 target and this module finds it.
@@ -197,8 +197,8 @@ class ProviderGrounder:
 
     Works with `gemini-computer-use:<model>` (native computer-use actions on
     a 0-999 grid, mapped back to frame pixels by the adapter), any provider
-    that takes images, and local servers (MLX via `mlx_vlm.server` or LM
-    Studio) through `openai-compatible:` / `lmstudio:` specs.
+    that takes images, and local servers (MLX via `mlx_vlm.server`, LM Studio,
+    or Rapid-MLX) through `openai-compatible:`, `lmstudio:`, or `rapid-mlx:` specs.
     """
 
     def __init__(self, spec: str, config):

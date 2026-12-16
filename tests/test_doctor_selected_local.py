@@ -14,7 +14,7 @@ ALL_OK = [
     ("Accessibility", "ok", ""),
     ("Microphone", "ok", ""),
 ]
-PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000}
+PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000, "rapid-mlx": 8000}
 MODELS = {"object": "list", "data": [{"id": "m"}]}
 
 
@@ -52,7 +52,7 @@ def _doctor(monkeypatch, capsys, tmp_path, provider: str, handler) -> str:
 
 
 def _only(vendor: str, response):
-    """A handler where only `vendor`'s port gives `response`; the others answer with a model list."""
+    """Return `response` on the vendor's port (shared by vLLM and Rapid-MLX)."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.port != PORTS[vendor]:
@@ -103,11 +103,13 @@ def test_doctor_flags_selected_local_server_even_with_another_local_up_and_a_key
     assert len(fixes) == 1 and "LM Studio" in fixes[0] and "--provider ollama:" in fixes[0]
 
 
-def test_doctor_fix_for_unreachable_local_provider_with_a_key_for_another(monkeypatch):
+@pytest.mark.parametrize("vendor,name", [("vllm", "vLLM"), ("rapid-mlx", "Rapid-MLX")])
+def test_doctor_fix_for_unreachable_local_provider_with_a_key_for_another(monkeypatch, vendor, name):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
-    fixes = doctor_fixes(ALL_OK, {"openrouter"}, set(), Config(provider="vllm:qwen", decider="local"))
-    assert len(fixes) == 1 and "vLLM" in fixes[0] and "--provider openrouter:" in fixes[0]
+    fixes = doctor_fixes(ALL_OK, {"openrouter"}, set(), Config(provider=f"{vendor}:qwen", decider="local"))
+    assert len(fixes) == 1 and name in fixes[0] and "--provider openrouter:" in fixes[0]
+    assert f"{vendor} serve <model>" in fixes[0]
 
 
 def test_local_servers_with_no_models_are_not_up():
@@ -115,5 +117,6 @@ def test_local_servers_with_no_models_are_not_up():
         ("ollama", "reachable at http://127.0.0.1:11434/v1 (0 models)"),
         ("lmstudio", "reachable at http://127.0.0.1:1234/v1 (2 models)"),
         ("vllm", "not running (http://127.0.0.1:8000/v1)"),
+        ("rapid-mlx", "not running (http://127.0.0.1:8000/v1)"),
     ]
     assert cli._local_up(local) == {"lmstudio"}
