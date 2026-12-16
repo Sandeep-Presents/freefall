@@ -254,12 +254,23 @@ class WindowsBackend:
             self._dispatch(self._vk_inputs(vk, up=e.kind == "key_up"))
             return
         if e.kind == "unicode":
-            units = (e.text or "").encode("utf-16-le")
+            text = (e.text or "").replace("\r\n", "\n")
             inputs = []
-            for i in range(0, len(units), 2):
-                code_unit = units[i] | (units[i + 1] << 8)
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+            for ch in text:
+                if ch in ("\n", "\r"):
+                    vk = VK_NAMES["return"]
+                    inputs.extend(self._vk_inputs(vk, up=False))
+                    inputs.extend(self._vk_inputs(vk, up=True))
+                elif ch == "\t":
+                    vk = VK_NAMES["tab"]
+                    inputs.extend(self._vk_inputs(vk, up=False))
+                    inputs.extend(self._vk_inputs(vk, up=True))
+                else:
+                    units = ch.encode("utf-16-le")
+                    for i in range(0, len(units), 2):
+                        code_unit = units[i] | (units[i + 1] << 8)
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             self._dispatch(inputs)
             if inputs:
                 time.sleep(0.004)
