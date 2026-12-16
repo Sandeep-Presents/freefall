@@ -56,6 +56,13 @@ def test_answer_text_keeps_a_reply_with_line_breaks():
     assert prompt.answer_text(out) == "Two items:\n- one\n- two"
 
 
+def test_stop_shortcut_counts_as_stopped():
+    out = "session s1 with brain\nsay: Half an answer\nstopped: Esc pressed twice\n"
+    assert prompt.stopped_by_user(out)
+    assert prompt.answer_text(out) == "Half an answer"
+    assert not prompt.stopped_by_user("session s1 with brain\nsay: stopped: is just text here\n")
+
+
 def test_error_text():
     assert prompt.error_text("Freefall is sharing...\nerror: screen permission denied\n") == "screen permission denied"
     assert prompt.error_text("unknown argument --x\n") == "unknown argument --x"

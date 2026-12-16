@@ -62,6 +62,11 @@ def login_problem(state: str) -> str | None:
     return LOGIN_PROBLEMS.get(state.strip())
 
 
+def stopped_by_user(stdout: str) -> bool:
+    """The user's stop shortcut (Esc twice) ended the run; the client still exits 0."""
+    return any(line.startswith("stopped: ") for line in stdout.splitlines())
+
+
 def answer_text(stdout: str) -> str:
     """The model's replies. The client prints each reply once after `say: `,
     so a reply with line breaks goes on over lines with no prefix."""
@@ -227,7 +232,7 @@ def main() -> int:
 
         def on_done(stdout, stderr, code, stopped):
             text = answer_text(stdout)
-            if stopped:
+            if stopped or stopped_by_user(stdout):
                 idle(True, "Stopped.")
             elif code == 0:
                 idle(True, "Done. Ask another question.")
