@@ -660,11 +660,19 @@ class SafetyGate:
         else:
             return set()
         keys |= self.held_keys(held)
-        return {_unside(k) for k in keys}
+        return {self.key_name(k) for k in keys}
 
     def held_keys(self, held: Iterable[str] = ()) -> set[str]:
         """Keys held down: by earlier planned lines and by lines that ran."""
-        return {_unside(k) for k in set(held) | self.held} - {"mouse"}
+        return {self.key_name(k) for k in set(held) | self.held} - {"mouse"}
+
+    def key_name(self, k: str) -> str:
+        """The key as the combo tables name it. A brain running on Windows
+        spells Delete "forwarddelete" even for a Mac client (act/keys.py
+        normalize_key), so on macOS that spelling is the Mac delete key;
+        without this cmd+delete would pass as an unknown combo."""
+        k = _unside(k)
+        return "delete" if k == "forwarddelete" and self.platform == "macos" else k
 
     def mouse_held(self, held: Iterable[str] = ()) -> bool:
         return "mouse" in set(held) | self.held

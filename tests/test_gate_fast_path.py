@@ -313,7 +313,9 @@ def test_line_breaks_still_ask_by_rule():
 
 def test_held_keys_turn_typing_into_chords_and_are_never_fast(monkeypatch):
     # hold cmd, type "d" with shift held is Mail's Send: the chord rule asks.
-    v, _ = asyncio.run(assess('type #1 "d"', FIELD, held={"cmd", "shift"}))
+    # Mail is a macOS app, so the gate is pinned to macOS (not the test machine's OS).
+    mac = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    v, _ = asyncio.run(assess('type #1 "d"', FIELD, gate=mac, held={"cmd", "shift"}))
     assert v.action == "confirm" and not v.fast
     # On Windows, alt held and "s" typed is Send in many mail apps: it asks too.
     as_brain_host(monkeypatch, "windows")
