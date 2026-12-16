@@ -11,6 +11,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict
+from datetime import datetime
 from io import BytesIO
 
 from PIL import Image
@@ -33,6 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..tasks.schedules import due_routines, missed_routines
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -293,6 +295,18 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        # Routine schedules (#140) from the same routines.set: validated
+        # against the catalog, held in this session only. The app owns the
+        # files and the notifications; the brain owns the due check (a fake
+        # clock in tests) and starts due runs. `scheduled_last` maps a
+        # routine key to the scheduled moment last started or reported, so
+        # polling cannot start (or report) the same moment twice.
+        self.schedules = ()
+        self.scheduled_last = {}
+        self.scheduled_task = {}  # routine key -> task id of its scheduled run
+        self.unattended = False  # True while a scheduled run owns the turn
+        # Wall clock for schedules; tests replace it with a fixed datetime.
+        self.wall_now = lambda: datetime.now().astimezone()
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -652,7 +666,12 @@ class Session:
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
-                self.routines = routines.catalog(d)
+                catalog = routines.catalog(d)
+                self.schedules = routines.schedules(d, catalog)
+                self.routines = catalog
+                # A schedule for a routine that vanished is dropped with it.
+                keep = set(catalog)
+                self.scheduled_last = {k: v for k, v in self.scheduled_last.items() if k in keep}
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -726,7 +745,12 @@ class Session:
             notes=self.tasks.notes(t.id),
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
-            origin="user" if t.id in self.user_tasks else "model",
+            # "scheduled": a routine the scheduler found due (#140).
+            origin="scheduled"
+            if t.id in self.scheduled_task.values()
+            else "user"
+            if t.id in self.user_tasks
+            else "model",
         )
 
     async def publish_tasks(self, completed=None, candidate=None):
@@ -876,16 +900,30 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(
+        self, text, mode=None, provider=None, decider=None, key=None, user=False, scheduled=False, routine_name=None
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+
+        scheduled=True: the scheduler found this routine due (#140). The run
+        is unattended: confirmations wait and then default to no, Guide is
+        refused, and a first run is forced to Dry-run by the caller."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
         routine = None
-        if user and key is None and provider is None:
+        if scheduled:
+            if mode == "guide" or (mode or self.mode) == "guide":
+                raise ValueError("a scheduled routine cannot run in Guide mode")
+            routine = self.routines.get(routine_name) if routine_name else routines.match(self.routines, text)
+            if routine is None:
+                raise ValueError("unknown routine")
+            if not self.private_capture or routine.target != self.target_app:
+                raise ValueError("share the routine's target app to run it on a schedule")
+        elif user and key is None and provider is None:
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
@@ -925,8 +963,62 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
+        if scheduled:
+            self.scheduled_task[routine_name or routines._key(text.removeprefix("run ").strip())] = t.id
+            self.unattended = True
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    async def check_schedules(self, now=None):
+        """Start due scheduled routines; report missed ones once (#140).
+
+        Called by the app's timer (and by tests with a fake wall clock).
+        Returns the routine keys started. Rules from the issue:
+
+        - a new schedule's first run is Dry-run (and shows its plan, like
+          any Dry-run task, for approval);
+        - a run is unattended: confirmations wait briefly, then default
+          to no (WireGate.ask while `self.unattended`);
+        - a moment missed while the Mac was asleep is reported, never
+          run late on its own;
+        - Guide never runs a schedule, and a busy turn defers the run to
+          the next check inside the grace window (then it is missed).
+        """
+        now = now or self.wall_now()
+        started = []
+        for schedule in missed_routines(self.schedules, now, self.scheduled_last):
+            moment = schedule._moment(now.date(), now.tzinfo)
+            self.scheduled_last[schedule.routine] = moment
+            await self.emit(
+                "error",
+                code="schedule_missed",
+                message=f"Scheduled routine “{schedule.routine}” did not run: "
+                f"its {schedule.time_hhmm} run was missed (the Mac may have been asleep). "
+                "Run it from History when ready.",
+            )
+        for schedule in due_routines(self.schedules, now, self.scheduled_last):
+            if self.turn_busy():
+                continue  # inside grace: the next check starts it, or reports it missed
+            moment = schedule._moment(now.date(), now.tzinfo)
+            self.scheduled_last[schedule.routine] = moment
+            mode = "dry-run" if schedule.first_run_dry_run else None
+            try:
+                await self.start(
+                    f"run {schedule.routine}",
+                    mode=mode,
+                    user=False,
+                    scheduled=True,
+                    routine_name=schedule.routine,
+                )
+            except Exception as exc:
+                await self.emit(
+                    "error",
+                    code="schedule_failed",
+                    message=f"Scheduled routine “{schedule.routine}” did not start: {exc}"[:300],
+                )
+                continue
+            started.append(schedule.routine)
+        return started
 
     async def fresh(self):
         if self.fresh_after is not None:
@@ -993,6 +1085,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
+        self.unattended = False
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
