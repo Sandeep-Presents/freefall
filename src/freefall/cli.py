@@ -1349,6 +1349,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-loopback --host. The brain has no login for other machines; only use on a trusted network",
+    )
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
@@ -1575,9 +1580,28 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def _host_is_loopback(host: str) -> bool:
+    import ipaddress
+
+    host = host.strip().strip("[]").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def cmd_serve(args):
     from .server import serve
 
+    if not _host_is_loopback(args.host) and not getattr(args, "allow_remote", False):
+        print(
+            f"error: refusing to listen on {args.host}: the brain can see your screen and has no login for "
+            "other machines. Use 127.0.0.1, or pass --allow-remote if you trust the network.",
+            file=sys.stderr,
+        )
+        return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
