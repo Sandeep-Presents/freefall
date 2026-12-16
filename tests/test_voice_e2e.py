@@ -99,6 +99,16 @@ def test_noise_tags_are_not_a_request():
         "قف!",
         "كفى",
         "停止。",
+        "停一下！",
+        "停一停",
+        "先停一下。",
+        "Freefall，請停一下。",
+        "请停一下",
+        "请停止。",
+        "請停止",
+        "停下来",
+        "停下來。",
+        "別動！",
         "やめて",
         "멈춰",
         "Стоп!",
@@ -113,6 +123,12 @@ def test_stop_words(text):
     "text",
     [
         "stop the timer",
+        "停止播放",
+        "请不要停止。",
+        "先停一下音乐",
+        "請打開「停止」按鈕",
+        "取消订阅",
+        "输入停一下",
         "open the stopwatch",
         "type stop",
         "cancel my subscription",
@@ -276,12 +292,12 @@ def test_spoken_stop_when_idle_plans_nothing(lang, offline, whisper, monkeypatch
     assert offline == []
 
 
-@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "esc"])
+@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "mandarin", "esc"])
 def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monkeypatch):  # noqa: F811
     """Check 4: the first command waits for its ack; a spoken "stop" (or Esc
     twice) then ends the task and no later command comes down."""
     as_brain_host(monkeypatch, "macos")
-    lang = how.removeprefix("voice-") if how != "esc" else "en"
+    lang = how.removeprefix("voice-") if how.startswith("voice-") else "en"
     whisper.text = RECORDED[f"{lang}_open_type"]
 
     async def body(c, created, planner):
@@ -292,7 +308,9 @@ def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monk
         if how == "esc":
             await c.send("computer.input.nack", scope="escape", cmd_ids=[], released=[])
         else:
-            whisper.text = RECORDED[f"{lang}_stop"]
+            # Reuse the English WAV for the speech gate. Only the fake
+            # transcriber's response changes for the Mandarin stop check.
+            whisper.text = "请停一下。" if how == "mandarin" else RECORDED[f"{lang}_stop"]
             await c.speak(f"{lang}_stop")
         await c.wait(paused, start=mark)
         c.hold.set()
