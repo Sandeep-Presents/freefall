@@ -602,6 +602,20 @@ public final class ClientSession {
     /// The frontmost app name the brain may see (it goes into the planner's
     /// context): in Private mode only the target's own name, never another
     /// app's; on the whole screen, whichever app is in front.
+    /// True only while the Mac is awake and the screen is unlocked (#140).
+    /// The brain starts scheduled (unattended) routines only on a fresh
+    /// true report, so this must never guess true: any doubt reads false.
+    /// `CGSSessionScreenIsLocked` via the private session dictionary is
+    /// the standard signal; when it is unavailable, a locked/asleep Mac
+    /// also yields no capturable display, which reads false here too.
+    static func awakeUnlocked() -> Bool {
+        if let d = CGSessionCopyCurrentDictionary() as? [String: Any],
+           let locked = d["CGSSessionScreenIsLocked"] as? Bool {
+            return !locked
+        }
+        return !Displays.all().isEmpty
+    }
+
     static func reportedFrontmost(name: String?, pid: pid_t?, hasTarget: Bool, targetPID: pid_t?) -> String? {
         guard hasTarget else { return name }
         guard let pid, let targetPID, pid == targetPID else { return nil }
@@ -638,7 +652,7 @@ public final class ClientSession {
         let focus = lastFocus
         let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            focusAfterCmd: lastFocusAfter, awake: Self.awakeUnlocked())
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)

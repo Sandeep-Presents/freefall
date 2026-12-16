@@ -421,12 +421,16 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var held: [String]
     public var frontmost_app: String?
     public var pointer: Point
+    /// True only while the Mac is awake and the screen is unlocked (#140):
+    /// scheduled routines start only on a fresh true report.
+    public var awake: Bool?
     public var ax_focus: Focus?
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+                focusContext: String? = nil, focusAfterCmd: String? = nil, awake: Bool? = nil) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
+        self.awake = awake
         let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
     }
@@ -607,6 +611,25 @@ public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+}
+
+/// When a saved routine runs on its own (#140). Times are the Mac's local
+/// wall clock; days use Python weekday numbers (Monday 0 ... Sunday 6),
+/// matching the brain's `tasks/schedules.py`.
+public struct RoutineSchedule: Codable, Equatable, Sendable {
+    public var routine: String
+    public var time: String
+    public var days: [Int]
+    public var paused: Bool?
+    public var first_run_dry_run: Bool?
+
+    public init(routine: String, time: String, days: [Int], paused: Bool? = nil, firstRunDryRun: Bool? = nil) {
+        self.routine = routine
+        self.time = time
+        self.days = days
+        self.paused = paused
+        self.first_run_dry_run = firstRunDryRun
+    }
 }
 
 public struct NamedRoutine: Codable, Equatable, Sendable {
