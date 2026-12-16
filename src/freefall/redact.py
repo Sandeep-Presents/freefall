@@ -105,6 +105,11 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
+    # Groq and xAI key shapes
+    (re.compile(r"\bgsk_[A-Za-z0-9_\-]{8,}"), MARK),
+    (re.compile(r"\bxai-[A-Za-z0-9_\-]{8,}"), MARK),
+    # Credentials in a URL: scheme://user:password@host becomes [redacted]@host
+    (re.compile(r"\b([a-z][a-z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@"), r"\1" + MARK + "@"),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
 ]

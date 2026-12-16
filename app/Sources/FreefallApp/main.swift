@@ -59,6 +59,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+        let helpItem = NSMenuItem()
+        let help = NSMenu(title: "Help")
+        let saveItem = NSMenuItem(title: "Save Diagnostics...", action: #selector(saveDiagnostics), keyEquivalent: "")
+        saveItem.target = self
+        help.addItem(saveItem)
+        helpItem.submenu = help
+        main.addItem(helpItem)
         NSApp.mainMenu = main
     }
 
@@ -243,6 +250,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }
+    }
+
+    /// Help > Save Diagnostics: let the user pick a local file, then build
+    /// it with the installed brain. The panel lists the contents first, and
+    /// nothing is uploaded. Keychain keys are never handed to this child.
+    @objc func saveDiagnostics() {
+        popover.performClose(nil)
+        let panel = NSSavePanel()
+        panel.title = "Save Diagnostics"
+        panel.nameFieldStringValue = Diagnostics.bundleFilename()
+        panel.canCreateDirectories = true
+        panel.allowedFileTypes = ["zip"]
+        let label = NSTextField(labelWithString: Diagnostics.contentsSummary)
+        label.lineBreakMode = .byWordWrapping
+        label.frame = NSRect(x: 0, y: 0, width: 360, height: 56)
+        panel.accessoryView = label
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        let cmd: BrainLaunch.Command
+        do {
+            let install = state.brain.install ?? BrainProcess.readInstall()
+            cmd = try Diagnostics.command(
+                install: install,
+                bundlePath: Bundle.main.bundlePath, uvCandidates: BrainProcess.uvCandidates,
+                destination: dest,
+                runsDir: Diagnostics.runsDir(install: install, bundlePath: Bundle.main.bundlePath,
+                                             exists: { FileManager.default.fileExists(atPath: $0) }),
+                exists: { FileManager.default.fileExists(atPath: $0) })
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not save diagnostics"
+            alert.informativeText = BrainLaunch.notInstalledMessage
+            alert.runModal()
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cmd.executable)
+            proc.arguments = cmd.arguments
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "FREEFALL_APP_KEYS")
+            env.removeValue(forKey: "FREEFALL_EXIT_WITH_APP")
+            proc.environment = env
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                DispatchQueue.main.async { Self.diagnosticsAlert(saved: false, detail: error.localizedDescription, path: dest.path) }
+                return
+            }
+            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let ok = proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: dest.path)
+            DispatchQueue.main.async {
+                Self.diagnosticsAlert(saved: ok,
+                                      detail: ok ? "" : BrainLaunch.redact(output, secrets: []).trimmingCharacters(in: .whitespacesAndNewlines),
+                                      path: dest.path)
+            }
+        }
+    }
+
+    static func diagnosticsAlert(saved: Bool, detail: String, path: String) {
+        let alert = NSAlert()
+        if saved {
+            alert.messageText = "Diagnostics saved"
+            alert.informativeText = "Saved to \(path). Keys and typed text were removed. Nothing was uploaded."
+        } else {
+            alert.messageText = "Could not save diagnostics"
+            alert.informativeText = detail.isEmpty ? "The brain did not write the file. Try again." : String(detail.prefix(300))
+        }
+        alert.runModal()
     }
 
     @objc func togglePopover() {

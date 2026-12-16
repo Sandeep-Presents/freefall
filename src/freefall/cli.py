@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import io
 import json
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import aclosing, redirect_stdout
 from pathlib import Path
 from typing import TextIO
 
@@ -604,8 +605,37 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _doctor_report(args, cfg: Config) -> tuple[str, list[tuple[str, str, str]]]:
+    """Rendered doctor text plus the permission rows, for the bundle."""
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        perms = _render_doctor(args, cfg)
+    return buf.getvalue(), perms
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    bundle = getattr(args, "bundle", None)
+    if bundle is None:
+        _render_doctor(args, cfg)
+        return 0
+    from .diagnostics import CONTENTS, resolve_bundle_path, write_bundle
+
+    text, perms = _doctor_report(args, cfg)
+    out = resolve_bundle_path(bundle)
+    try:
+        write_bundle(out, text, perms, cfg)
+    except OSError as exc:
+        print(f"could not save diagnostics bundle: {exc}", file=sys.stderr)
+        return 1
+    print(f"saved diagnostics bundle: {out}")
+    print("contained:")
+    for name, what in CONTENTS:
+        print(f"  {name} ({what})")
+    return 0
+
+
+def _render_doctor(args, cfg: Config) -> list[tuple[str, str, str]]:
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
@@ -693,7 +723,7 @@ def cmd_doctor(args) -> int:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
             print(f"  {i}. {fix}")
-    return 0
+    return perms
 
 
 # ------------------------------------------------------------------------- run
@@ -1304,6 +1334,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    d.add_argument("--bundle", nargs="?", const="", default=None, metavar="PATH",
+                   help="save a diagnostics zip with secrets removed (PATH optional)")
+    d.add_argument("--runs-dir", help="run log folder for the bundle (default: configured runs_dir)")
     d.set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")

@@ -130,6 +130,8 @@ Grant Screen Recording, Accessibility and Input Monitoring to the terminal you r
 freefall doctor
 ```
 
+For a bug report, `freefall doctor --bundle` (or Help > Save Diagnostics in the app) saves one zip with the versions, that report, permission states, the last 200 brain log lines and the last run timing table. Keys and typed text are removed first, and nothing is uploaded: you save the file and attach it yourself.
+
 Dry run on your real screen. It prints the commands and the OS events they would cause, and injects nothing:
 
 ```bash
