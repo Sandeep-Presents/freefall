@@ -215,6 +215,7 @@ mod linux {
                 })
             }
             DisplayServer::Wayland => {
+                check_wayland_private(private)?;
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
                     _ => None,
@@ -272,6 +273,13 @@ mod linux {
     fn frame_source(_fd: zbus::zvariant::OwnedFd, _node: u32) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
         Err("this build has no PipeWire support (Wayland capture); rebuild with --features pipewire".into())
     }
+}
+
+fn check_wayland_private(private: Option<&str>) -> Result<(), String> {
+    if private.is_some() {
+        return Err("Wayland Private mode is unavailable: portal window ownership cannot be verified".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -332,5 +340,12 @@ mod tests {
             }
             assert!(!c.stopped());
         }
+    }
+
+    #[test]
+    fn wayland_private_mode_fails_closed() {
+        assert!(check_wayland_private(None).is_ok());
+        let err = check_wayland_private(Some("gedit")).unwrap_err();
+        assert!(err.contains("Wayland Private mode is unavailable"), "{err}");
     }
 }
