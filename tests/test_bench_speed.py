@@ -184,3 +184,22 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     assert r["planner_frames"] >= 1 and r["model_frames"] == r["planner_frames"] + r["decider_frames"]
     assert r["replans_skipped"] >= 1, r
     assert FakeProvider.stream is stream and FakeDecider.decide is decide
+
+
+def test_offline_trace_never_asks_for_a_system_proxy(bench, tmp_path, monkeypatch):
+    # A loopback WebSocket must stay local even when the user has a system
+    # proxy and no bypass rule. Proxy discovery itself is the negative control:
+    # before proxy=None this raises before the local handshake can complete.
+    from websockets.asyncio import client
+    from freefall.server import dispatch, session
+
+    def unexpected_proxy(uri):
+        pytest.fail("offline benchmark tried to use a system proxy")
+
+    monkeypatch.setattr(client, "get_proxy", unexpected_proxy)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
+    monkeypatch.setattr(session, "make_stt", session.make_stt)
+    a = args(tmp_path, scenario="scroll")
+    (run,) = asyncio.run(bench.main_async(a))["scroll"]
+    assert run["ok"] and run["planner_turns"] == 0
