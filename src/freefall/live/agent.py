@@ -32,6 +32,9 @@ from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+TRACE_MAX = 500
+REFS_MAX = 200
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
@@ -253,7 +256,8 @@ class LiveAgent:
         self.speak = speak
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
-        self.trace: list[dict[str, Any]] = []
+        self.trace: list[dict[str, Any]] = []  # newest TRACE_MAX events
+        self._ref_n = 0
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
@@ -272,9 +276,19 @@ class LiveAgent:
         self.user_text = ""
         self.closed = False
 
+    def _trace(self, rec: dict[str, Any]) -> None:
+        self.trace.append(rec)
+        del self.trace[:-TRACE_MAX]
+
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = LIVE_PROMPT
+        memory = getattr(self.s, "memory", "")
+        if memory:  # the user's memory.set text, fenced as untrusted data
+            from ..server.session import memory_hint
+
+            prompt += "\n\n" + memory_hint(memory)
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -424,7 +438,7 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self._trace({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
@@ -434,7 +448,7 @@ class LiveAgent:
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
-            self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self._trace({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
@@ -445,7 +459,7 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._trace({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
@@ -483,7 +497,7 @@ class LiveAgent:
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
-        self.trace.append(
+        self._trace(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
         await self._reply(ev, result)
@@ -499,8 +513,11 @@ class LiveAgent:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        self._ref_n += 1
+        key = f"t{self._ref_n}"
         self.refs[key] = found
+        while len(self.refs) > REFS_MAX:  # oldest first
+            del self.refs[next(iter(self.refs))]
         return key
 
     async def tool_find(self, target: str = "") -> dict:
