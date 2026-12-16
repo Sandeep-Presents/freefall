@@ -167,20 +167,24 @@ impl Stream {
             }
             if let Some(f) = newest {
                 let content = f.ContentSize().map_err(err("content size"))?;
-                let surface = f.Surface().map_err(err("surface"))?;
-                let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
-                // SAFETY: the surface wraps a D3D11 texture on our device.
-                let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
-                let img = d3d.read(&texture, content);
-                let _ = f.Close();
-                if content.Width != self.size.Width || content.Height != self.size.Height {
-                    // The window or monitor changed size: new buffers for the next frames.
-                    self.pool
-                        .Recreate(&d3d.winrt, FORMAT, 2, content)
-                        .map_err(err("recreate"))?;
-                    self.size = content;
+                if content.Width <= 0 || content.Height <= 0 {
+                    let _ = f.Close();
+                } else {
+                    let surface = f.Surface().map_err(err("surface"))?;
+                    let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
+                    // SAFETY: the surface wraps a D3D11 texture on our device.
+                    let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
+                    let img = d3d.read(&texture, content);
+                    let _ = f.Close();
+                    if should_recreate(self.size, content) {
+                        // The window or monitor changed size: new buffers for the next frames.
+                        self.pool
+                            .Recreate(&d3d.winrt, FORMAT, 2, content)
+                            .map_err(err("recreate"))?;
+                        self.size = content;
+                    }
+                    self.last = Some(img?);
                 }
-                self.last = Some(img?);
             }
             if self.last.is_some() || Instant::now() >= deadline {
                 break;
@@ -402,5 +406,33 @@ impl Capture for WinCapture {
             .collect();
         let img = frame::composite(plan.region, &layers);
         self.encode(img, Some(target))
+    }
+}
+
+fn should_recreate(old: SizeInt32, new: SizeInt32) -> bool {
+    new.Width > 0 && new.Height > 0 && (new.Width != old.Width || new.Height != old.Height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recreate_skips_non_positive_content_size() {
+        let cur = SizeInt32 {
+            Width: 1280,
+            Height: 720,
+        };
+        assert!(!should_recreate(cur, SizeInt32 { Width: 0, Height: 720 }));
+        assert!(!should_recreate(cur, SizeInt32 { Width: 1280, Height: 0 }));
+        assert!(!should_recreate(cur, SizeInt32 { Width: -1, Height: -1 }));
+        assert!(!should_recreate(cur, cur));
+        assert!(should_recreate(
+            cur,
+            SizeInt32 {
+                Width: 1920,
+                Height: 1080
+            }
+        ));
     }
 }
