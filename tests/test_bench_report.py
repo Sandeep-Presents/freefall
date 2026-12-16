@@ -64,3 +64,17 @@ def test_a_run_file_change_shows_on_the_page(report, tmp_path):
     (tmp_path / "speed-baseline.json").write_text(json.dumps(data), encoding="utf-8")
     page = report.render(tmp_path)
     assert "1999-01-01" in page and "| search | " in page and "1234 / 1234" in page
+
+
+def test_frame_comparisons_use_only_measured_runs(report):
+    step = report.Step("after", "", "", watch=(("search", "model_frames"),))
+    before = {"results": {"search": [{}]}}
+    after = {"results": {"search": [{}, {"model_frames": 0}, {"model_frames": 4}]}}
+
+    assert report.changes(step, after, before) == ["- `search` frames to model per run: unavailable before, 2.0 now."]
+
+
+def test_null_frame_counts_are_unmeasured(report):
+    runs = [{"model_frames": None}]
+    assert report.frames_per_run(runs) == "-"
+    assert report.frames_per_run([*runs, {"model_frames": 0}, {"model_frames": 4}]) == "2.0"

@@ -702,6 +702,12 @@ COLUMNS = (
 )
 
 
+def frames_per_run(runs: list[dict], missing: str = "-") -> str:
+    """Older runs did not count frames. Only measured runs contribute to the mean."""
+    counted = [r["model_frames"] for r in runs if r.get("model_frames") is not None]
+    return f"{sum(counted) / len(counted):.1f}" if counted else missing
+
+
 def table(results: dict) -> str:
     """p50 / p95 in ms from the end of speech; '-' where the scenario has no such event."""
     head = (
@@ -717,9 +723,7 @@ def table(results: dict) -> str:
             m, p = pct(xs, 0.5), pct(xs, 0.95)
             cells.append("-" if m is None else f"{m:.0f} / {p:.0f}")
         turns = sum(r["planner_turns"] for r in runs) / max(1, len(runs))
-        # Runs recorded before frames were counted show "-", not 0.
-        counted = [r["model_frames"] for r in runs if "model_frames" in r]
-        frames = "-" if not counted else f"{sum(counted) / len(counted):.1f}"
+        frames = frames_per_run(runs)
         ok = sum(1 for r in runs if r["ok"])
         rows.append(f"| {name} | " + " | ".join(cells) + f" | {turns:.1f} | {frames} | {ok}/{len(runs)} |")
     return "\n".join(rows)

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_speed import pct, replay_table, table  # noqa: E402
+from bench_speed import frames_per_run, pct, replay_table, table  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "benchmarks"
@@ -219,9 +219,10 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
             label = {"ok": "success", "no_end": "no end", "cut_off": "cut off early"}[key]
             out.append(f"- `{name}` {label}: {_count(old, key)} before, {_count(new, key)} now.")
             continue
-        if key == "model_frames":  # a mean per run, as in the table
-            a, b = (sum(r.get(key, 0) for r in rs) / max(1, len(rs)) for rs in (old, new))
-            out.append(f"- `{name}` frames to model per run: {a:.1f} before, {b:.1f} now.")
+        if key == "model_frames":
+            old_frames = frames_per_run(old, missing="unavailable")
+            new_frames = frames_per_run(new, missing="unavailable")
+            out.append(f"- `{name}` frames to model per run: {old_frames} before, {new_frames} now.")
             continue
         a, b = _p50(old, key), _p50(new, key)
         fmt = lambda v: "none" if v is None else f"{v:.0f} ms"  # noqa: E731
