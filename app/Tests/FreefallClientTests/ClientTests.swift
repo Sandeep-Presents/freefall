@@ -775,6 +775,21 @@ import Testing
         }
     }
 
+    @Test func asciiFallbackReplacesKeypadButKeepsLocalizedMainKeys() {
+        let shifted = KeyStroke(code: 29, flags: Keys.modifierFlags["shift"]!)
+        let active = [".": KeyStroke(code: 65), "=": KeyStroke(code: 81), "a": KeyStroke(code: 12),
+                      "_": KeyStroke(code: 94), "¥": KeyStroke(code: 95), "+": KeyStroke(code: 69)]
+        let fallback = [".": KeyStroke(code: 47), "=": shifted, "a": KeyStroke(code: 0),
+                        "_": KeyStroke(code: 27), "¥": KeyStroke(code: 4), "b": KeyStroke(code: 11)]
+        let table = KeyboardLayout.mergingASCII(active, fallback: fallback)
+        #expect(table["."] == fallback["."])
+        #expect(table["="] == shifted)
+        #expect(table["b"] == fallback["b"])
+        for key in ["a", "_", "¥", "+"] {
+            #expect(table[key] == active[key])
+        }
+    }
+
     @Test func keyboardLayoutResolvesFromBackgroundQueueWithoutCrash() async {
         await MainActor.run { KeyboardLayout.shared.warmUp() }
         let code: UInt16? = await withCheckedContinuation { c in
