@@ -7,7 +7,12 @@
 //! `pipewire` feature.
 
 use std::collections::HashMap;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -22,7 +27,7 @@ use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
-use crate::pixels::{self, Canvas, PixelFormat};
+use crate::pixels::{self, Canvas};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
 
 fn e<E: std::fmt::Display>(err: E) -> String {
@@ -133,8 +138,56 @@ impl Portal {
         Self::session_handle(&r)
     }
 
+    fn screencast_caps(&self) -> (u32, u32) {
+        let Ok(msg) = self.conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.portal.ScreenCast",),
+        ) else {
+            return (0, 0);
+        };
+        let Ok(props): Result<HashMap<String, OwnedValue>, _> = msg.body().deserialize() else {
+            return (0, 0);
+        };
+        let version = props.get("version").and_then(|v| parse_u32(v)).unwrap_or(0);
+        let cursor_modes = props
+            .get("AvailableCursorModes")
+            .and_then(|v| parse_u32(v))
+            .unwrap_or(0);
+        (version, cursor_modes)
+    }
+
+    fn select_sources(
+        &mut self,
+        handle: &ObjectPath<'_>,
+        private: bool,
+        cursor: bool,
+        persist: bool,
+        restore_token: Option<&str>,
+    ) -> Result<(), String> {
+        const SC: &str = "org.freedesktop.portal.ScreenCast";
+        let token = self.token();
+        let mut o = Options::new();
+        o.insert("handle_token", Value::from(token.as_str()));
+        o.insert("types", Value::from(portal::source_type(private)));
+        o.insert("multiple", Value::from(false));
+        if cursor {
+            o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        }
+        if persist {
+            o.insert("persist_mode", Value::from(portal::PERSIST_UNTIL_REVOKED));
+            if let Some(saved) = restore_token {
+                o.insert("restore_token", Value::from(saved));
+            }
+        }
+        self.request(SC, "SelectSources", &token, &(handle, o)).map(|_| ())
+    }
+
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
+    /// session). Shows the compositor's picker unless a saved restore token is
+    /// accepted for full-screen capture.
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
@@ -147,29 +200,30 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
-        let token = self.token();
-        let mut o = Options::new();
-        o.insert("handle_token", Value::from(token.as_str()));
-        o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
-        }
+        let (sc_version, cursor_modes) = self.screencast_caps();
+        let cursor = portal::supports_embedded_cursor(cursor_modes);
+        let token_path = portal::allow_restore_token(private, remote)
+            .then(|| portal::restore_token_path(&|k| std::env::var(k).ok()))
+            .flatten();
+        let persist = token_path.is_some() && portal::supports_persist_mode(sc_version);
+        let saved_token = persist
+            .then(|| token_path.as_deref().and_then(load_restore_token))
+            .flatten();
+        self.select_sources(&handle, private, cursor, persist, saved_token.as_deref())?;
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
-        if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
-            return Err("Private mode needs a window, and a whole screen was picked".into());
+        if private {
+            portal::validate_private_source(&stream)?;
+        }
+        if persist && let Some(path) = token_path.as_deref() {
+            match parse_restore_token(&results) {
+                Some(new_token) => save_restore_token(path, &new_token),
+                None => clear_restore_token(path),
+            }
         }
         let fd: OwnedFd = self
             .conn
@@ -190,6 +244,104 @@ impl Portal {
             stream,
             fd: Some(fd),
         })
+    }
+}
+
+fn parse_u32(v: &Value) -> Option<u32> {
+    let v = if let Value::Value(inner) = v { &**inner } else { v };
+    match v {
+        Value::U32(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn parse_restore_token(results: &HashMap<String, OwnedValue>) -> Option<String> {
+    let raw = results.get("restore_token")?;
+    let val = if let Value::Value(inner) = &**raw {
+        &**inner
+    } else {
+        &**raw
+    };
+    match val {
+        Value::Str(s) => portal::sanitize_restore_token(s.as_str()),
+        _ => None,
+    }
+}
+
+fn is_real_dir(dir: &Path) -> bool {
+    fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+fn load_restore_token(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    if !is_real_dir(parent) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    let max_bytes = (portal::MAX_RESTORE_TOKEN_LEN + 64) as u64;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.file_type().is_file()
+        || opened.dev() != meta.dev()
+        || opened.ino() != meta.ino()
+        || opened.len() > max_bytes
+    {
+        return None;
+    }
+    let mut raw = String::new();
+    file.take(max_bytes + 1).read_to_string(&mut raw).ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
+    portal::sanitize_restore_token(&raw)
+}
+
+fn save_restore_token(path: &Path, token: &str) {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let Some(token) = portal::sanitize_restore_token(token) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return,
+        Err(_) => {
+            if DirBuilder::new().recursive(true).mode(0o700).create(parent).is_err() {
+                return;
+            }
+            if !is_real_dir(parent) {
+                return;
+            }
+        }
+    }
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".screencast-restore-token.{}.{seq}.tmp", std::process::id()));
+    let write_ok = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(token.as_bytes())?;
+            f.sync_all()
+        })
+        .is_ok();
+    if !write_ok || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn clear_restore_token(path: &Path) {
+    if path.parent().is_some_and(is_real_dir) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -295,18 +447,12 @@ impl Drop for PortalSession {
 
 // ------------------------------------------------------------------ frames
 
-/// The newest frame PipeWire delivered.
-#[derive(Debug, Clone)]
-pub struct RawFrame {
-    pub width: u32,
-    pub height: u32,
-    pub stride: usize,
-    pub format: PixelFormat,
-    pub data: Vec<u8>,
-}
+pub use crate::frames::RawFrame;
 
 pub trait FrameSource {
-    fn latest(&self) -> Option<RawFrame>;
+    fn latest(&self) -> Result<Option<RawFrame>, String>;
+    fn latest_size(&self) -> Result<Option<[u32; 2]>, String>;
+    fn wait_frame(&self, timeout: Duration) -> Result<RawFrame, String>;
 }
 
 /// Capture over a portal stream.
@@ -315,23 +461,42 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    /// Last known valid frame dimensions, so `display_bounds` remains defined
+    /// during a resize or after stream termination and `grab` surfaces the real
+    /// stream error instead of `"unknown display"`.
+    last_size: [u32; 2],
+    /// Frame snapshot captured by [`Capture::refresh`] so `display_bounds`,
+    /// `windows`, and `grab` all observe the same frame dimensions in one cycle.
+    pending: Option<Result<RawFrame, String>>,
 }
 
 impl PortalCapture {
-    pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
-        PortalCapture {
+    /// Wait for the stream's first valid frame so display dimensions and scale
+    /// are known before the session starts.
+    pub fn new(
+        session: Rc<PortalSession>,
+        frames: Box<dyn FrameSource>,
+        target: Option<TargetBinding>,
+    ) -> Result<Self, String> {
+        let first = frames.wait_frame(portal::FIRST_FRAME_TIMEOUT)?;
+        Ok(PortalCapture {
             session,
             frames,
             target,
+            last_size: [first.width, first.height],
+            pending: None,
+        })
+    }
+
+    fn frame_size(&self) -> [u32; 2] {
+        if let Some(Ok(ref f)) = self.pending {
+            return [f.width, f.height];
         }
+        self.frames.latest_size().ok().flatten().unwrap_or(self.last_size)
     }
 
-    fn frame_size(&self) -> Option<[u32; 2]> {
-        self.frames.latest().map(|f| [f.width, f.height])
-    }
-
-    fn bounds(&self) -> Option<[f64; 4]> {
-        let b = self.session.stream.bounds(self.frame_size())?;
+    fn bounds_for(&self, size: [u32; 2]) -> Option<[f64; 4]> {
+        let b = self.session.stream.bounds(Some(size))?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
             [0.0, 0.0, b[2], b[3]]
@@ -339,12 +504,27 @@ impl PortalCapture {
             b
         })
     }
+
+    fn bounds(&self) -> Option<[f64; 4]> {
+        self.bounds_for(self.frame_size())
+    }
 }
 
 impl Capture for PortalCapture {
+    fn refresh(&mut self) {
+        let next = self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT);
+        if let Ok(ref frame) = next {
+            self.last_size = [frame.width, frame.height];
+        }
+        self.pending = Some(next);
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
-        let Some(b) = self.bounds() else { return Vec::new() };
-        let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
+        let size = self.frame_size();
+        let Some(b) = self.bounds_for(size) else {
+            return Vec::new();
+        };
+        let scale = size[0] as f64 / b[2];
         vec![DisplayInfo {
             id: 1,
             width_pt: b[2],
@@ -360,14 +540,18 @@ impl Capture for PortalCapture {
 
     fn windows(&self) -> Vec<WindowInfo> {
         match self.target {
-            Some(t) => portal::private_window(&self.session.stream, t, self.frame_size()),
+            Some(t) => portal::private_window(&self.session.stream, t, Some(self.frame_size())),
             None => Vec::new(),
         }
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
+        let f = match self.pending.take() {
+            Some(res) => res?,
+            None => self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT)?,
+        };
+        self.last_size = [f.width, f.height];
+        let bounds = self.bounds_for([f.width, f.height]).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
@@ -525,4 +709,66 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         })
         .map_err(|err| format!("shortcut thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_loads_replaces_and_clears_restore_token_safely() {
+        let root = std::env::temp_dir().join(format!("freefall-portal-token-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("freefall");
+        let path = dir.join("screencast-restore-token");
+
+        assert_eq!(load_restore_token(&path), None);
+        save_restore_token(&path, "token-one");
+        assert_eq!(load_restore_token(&path), Some("token-one".into()));
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Atomic replacement updates the token.
+        save_restore_token(&path, "token-two");
+        assert_eq!(load_restore_token(&path), Some("token-two".into()));
+
+        // Symlinks are refused when reading.
+        let link = dir.join("token-link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(load_restore_token(&link), None);
+
+        // Symlinked parent directories are refused for both save and load.
+        let real_target = root.join("real-target");
+        fs::create_dir_all(&real_target).unwrap();
+        fs::set_permissions(&real_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let sym_parent = root.join("sym-freefall");
+        std::os::unix::fs::symlink(&real_target, &sym_parent).unwrap();
+        let sym_token = sym_parent.join("screencast-restore-token");
+        save_restore_token(&sym_token, "token-sym");
+        assert!(!real_target.join("screencast-restore-token").exists());
+        assert_eq!(fs::metadata(&real_target).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::write(real_target.join("screencast-restore-token"), "token-sym").unwrap();
+        assert_eq!(load_restore_token(&sym_token), None);
+
+        // Clearing removes the file cleanly.
+        clear_restore_token(&path);
+        assert_eq!(load_restore_token(&path), None);
+
+        // Parsing portal response results accepts valid strings and rejects bad ones.
+        assert_eq!(parse_u32(&Value::U32(6)), Some(6));
+        assert_eq!(parse_u32(&Value::from("6")), None);
+        let mut results = HashMap::new();
+        results.insert(
+            "restore_token".to_string(),
+            OwnedValue::try_from(Value::from("abc-123")).unwrap(),
+        );
+        assert_eq!(parse_restore_token(&results), Some("abc-123".into()));
+        results.insert(
+            "restore_token".to_string(),
+            OwnedValue::try_from(Value::from("bad\ntoken")).unwrap(),
+        );
+        assert_eq!(parse_restore_token(&results), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
