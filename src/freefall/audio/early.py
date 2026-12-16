@@ -148,6 +148,8 @@ class EarlyTranscriber:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no event loop: the caller transcribes at the end as before
+        # A superseded run can finish with an error before the next pause.
+        self.cancel()
         self._snap_len = len(pcm)
         self._valid = True
         self.stats.started += 1

@@ -142,6 +142,25 @@ def test_a_second_pause_starts_a_new_early_run():
     asyncio.run(run())
 
 
+def test_retry_after_a_failed_pause_consumes_the_old_error():
+    async def run():
+        stt = CountingSTT(fail=True)
+        early = EarlyTranscriber(stt, RATE)
+        errors = []
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _, context: errors.append(context))
+        feed_all(early, voiced(500), quiet(300))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        stt.fail = False
+        feed_all(early, voiced(400), quiet(300))
+        assert await early.take() == "search for jev"
+        assert len(stt.calls) == 2
+        assert not errors
+
+    asyncio.run(run())
+
+
 def test_silence_alone_never_starts_a_transcription():
     async def run():
         stt = CountingSTT()
