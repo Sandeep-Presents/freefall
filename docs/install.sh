@@ -94,6 +94,17 @@ download_checked() {
 }
 
 install_macos() {
+  arch=${FREEFALL_ARCH:-$(uname -m)}
+  case "$arch" in
+    arm64 | aarch64) ;;
+    *)
+      # uname may report x86_64 in a translated terminal on Apple silicon.
+      if [ -n "${FREEFALL_ARCH:-}" ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
+        fail "the macOS installer requires Apple silicon; this machine is $arch"
+      fi
+      ;;
+  esac
+
   ver=$(sw_vers -productVersion 2>/dev/null || echo 0)
   major=${ver%%.*}
   [ "$major" -ge 14 ] 2>/dev/null || fail "Freefall needs macOS 14 or newer (this Mac has $ver)."

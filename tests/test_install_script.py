@@ -44,6 +44,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_RELEASE_URL": release.as_uri(),
         "FREEFALL_INSTALL_DIR": str(dest),
         "FREEFALL_NO_OPEN": "1",
+        "FREEFALL_ARCH": "arm64",  # Tiny synthetic macOS bundle, independent of the host CPU.
         **extra,
     }
     return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
@@ -222,6 +223,15 @@ def test_linux_bad_hash_installs_nothing(tmp_path, linux_release):
 def test_linux_other_arch_is_refused(tmp_path, linux_release):
     r = run(tmp_path, linux_release, tmp_path / "bin", FREEFALL_OS="Linux", FREEFALL_ARCH="aarch64")
     assert r.returncode != 0 and "x86_64" in r.stderr
+
+
+def test_macos_intel_is_refused_before_downloading(tmp_path):
+    release = tmp_path / "no-assets"
+    release.mkdir()
+    dest = tmp_path / "Apps"
+    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH="x86_64")
+    assert r.returncode != 0 and "Apple silicon" in r.stderr
+    assert not dest.exists() and not leftovers(tmp_path)
 
 
 def test_windows_prints_the_msi_link(tmp_path, linux_release):
