@@ -71,6 +71,8 @@ def test_noise_tags_are_not_a_request():
         assert clean_transcript(text) == "", text
     assert clean_transcript(" Open the notes. [BLANK_AUDIO]") == "Open the notes."
     assert clean_transcript("افتح الملاحظات") == "افتح الملاحظات"
+    assert clean_transcript("（音楽） ［雑音］ 【拍手】。") == ""
+    assert clean_transcript("（音楽） メモを開く。") == "メモを開く。"
 
 
 @pytest.mark.parametrize(
