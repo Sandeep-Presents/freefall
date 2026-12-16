@@ -123,6 +123,10 @@ public final class ClientSession {
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    /// Teach-by-showing recorder (#139): fed by the tap while recording.
+    public let recorder = Recorder()
+    /// Fired when recording stops (button or Esc twice) with the log.
+    public var onRecordingStopped: (([RecordedEvent]) -> Void)?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
@@ -222,6 +226,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        c.append("routines")  // saved routines + schedules (#140); brain advertises support only then
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -253,6 +258,17 @@ public final class ClientSession {
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
+            }
+            t.onObserved = { [weak self] input in
+                guard let self, self.recorder.isRecording else { return }
+                // Esc twice stops recording too (the kill switch path above
+                // also fires; recording stop is idempotent).
+                if input.kind == .keyDown, input.keyCode == 53 {
+                    self.stopRecording()
+                    return
+                }
+                let hit = self.recordedHit(for: input)
+                self.recorder.observe(input, hit: hit)
             }
             if !t.start() {
                 if config.mode == .drive {
@@ -425,6 +441,54 @@ public final class ClientSession {
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
+
+    /// Replace the brain's routine catalog (+ schedules) (#140). The brain
+    /// validates schedules against the catalog in the same message.
+    public func setRoutines(_ payload: [String: JSONValue]) {
+        send(EventType.routinesSet, payload)
+    }
+
+    /// Nudge the brain to run its due-schedule check now (#140). Empty data.
+    public func checkSchedules() {
+        send(EventType.schedulesCheck, JSONValue.object([:]))
+    }
+
+    // MARK: - Teach by showing (#139)
+
+    /// Start recording the user's own input. Needs the tap (started with
+    /// the session when inputTap/drive); returns false without one.
+    @discardableResult
+    public func startRecording() -> Bool {
+        guard tap != nil else { return false }
+        recorder.start()
+        return true
+    }
+
+    public func stopRecording() {
+        guard recorder.isRecording else { return }
+        recorder.stop()
+        onRecordingStopped?(recorder.events)
+    }
+
+    /// AX hit under an observed event (mouse point, else focused element).
+    /// Off the main thread would stall the tap; AX reads here are the same
+    /// ones publishState already does for focus, kept best-effort: nil hit
+    /// records a bare event (brain hands it off as a plan step).
+    func recordedHit(for input: ObservedInput) -> RecordedHit? {
+        guard AXPermission.trusted else { return nil }
+        let node: AXNode?
+        if let x = input.x, let y = input.y {
+            let pid = AXSearch.app(target: config.targetApp, bound: capturer?.bound)?.processIdentifier
+                ?? Apps.pidAt(CGPoint(x: x, y: y))
+            node = pid.map { AXNode.application(pid: $0).elementOrDeepest(at: CGPoint(x: x, y: y)) } ?? nil
+        } else {
+            node = nil
+        }
+        guard let node else { return nil }
+        let name = [node.title, node.label, node.identifier].first { !$0.isEmpty } ?? ""
+        return RecordedHit(role: node.role, label: name, subrole: node.subrole.isEmpty ? nil : node.subrole,
+                           secure: node.isSecure)
+    }
 
     /// Planner context from the local memory ("" clears it on the brain).
     public func setMemory(_ text: String) {

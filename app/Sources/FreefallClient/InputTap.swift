@@ -10,6 +10,9 @@ public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
     /// Every Esc the user presses (not ours): stops speech and clears ink.
     public var onEscape: (() -> Void)?
+    /// Every observed event (not ours), before the arbiter decides. The
+    /// teach-by-showing recorder (#139) hooks here; nil in normal runs.
+    public var onObserved: ((ObservedInput) -> Void)?
     /// Whether the session is planning or running a command the user can interrupt.
     public var agentBusy: () -> Bool = { false }
     public private(set) var arbiter = InputArbiter()
@@ -64,6 +67,7 @@ public final class UserInputTap {
     /// Feed one event through the arbiter (also used by tests).
     @discardableResult
     public func handle(_ input: ObservedInput) -> InputArbiter.Decision {
+        if !input.isOurs { onObserved?(input) }
         if input.kind == .keyDown, input.keyCode == 53, !input.isOurs { onEscape?() }
         let d = arbiter.observe(input, agentBusy: agentBusy())
         if d != .ignore { onDecision?(d, input) }

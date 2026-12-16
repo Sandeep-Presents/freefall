@@ -360,6 +360,9 @@ final class AppState: ObservableObject {
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
     var session: ClientSession?
+    /// Saved routines + schedules (#140), persisted locally (0600).
+    let routineStore: RoutineStore
+    private var scheduleTimer: Timer?
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
@@ -368,9 +371,11 @@ final class AppState: ObservableObject {
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
+         routineStore: RoutineStore = RoutineStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
         self.defaults = store
         self.memory = memory
+        self.routineStore = routineStore
         self.loginItem = loginItem
         self.microphones = microphones
         let d = store
@@ -594,6 +599,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainRoutinesSupported = false
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -742,8 +748,11 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainRoutinesSupported = created.routines == true
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
+            self.sendRoutines()  // catalog + schedules before queued requests (#140)
+            self.startScheduleTimer()
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
@@ -1063,6 +1072,27 @@ final class AppState: ObservableObject {
         session?.setMemory(memoryContext)
     }
 
+    /// Push the local routine catalog (+ schedules) to the brain (#140).
+    /// Only when the brain advertised support on this session.
+    func sendRoutines() {
+        guard status == .connected, brainRoutinesSupported else { return }
+        session?.setRoutines(routineStore.wirePayload())
+    }
+
+    /// True when the connected brain said it accepts routines.set.
+    var brainRoutinesSupported = false
+
+    /// App-side timer nudging the brain's due check (#140). The brain also
+    /// ticks itself; this keeps a just-woken Mac prompt (and a locked Mac
+    /// defers inside the brain's grace window, then reports missed).
+    func startScheduleTimer() {
+        scheduleTimer?.invalidate()
+        scheduleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self, self.status == .connected else { return }
+            self.session?.checkSchedules()
+        }
+    }
+
     func clearMemory() {
         try? memory.clear()
         sendMemory()
@@ -1071,7 +1101,20 @@ final class AppState: ObservableObject {
 
     // MARK: - Task bookkeeping
 
+    /// Routine name from a scheduled task's title ("run weekly report").
+    static func scheduledRoutineName(title: String, in store: RoutineStore) -> String {
+        let stripped = title.hasPrefix("run ") ? String(title.dropFirst(4)) : title
+        let key = RoutineStore.key(stripped)
+        return store.contents.routines.first { RoutineStore.key($0.name) == key }?.name ?? stripped
+    }
+
     func taskUpdated(_ t: TaskUpdated) {
+        // A scheduled run that finished done clears its schedule's
+        // dry-run-first flag (#140): the user approved that first plan.
+        if t.origin == "scheduled", t.state == "done" {
+            routineStore.markFirstRunDone(routine: Self.scheduledRoutineName(title: t.title, in: routineStore))
+            sendRoutines()
+        }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
