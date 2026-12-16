@@ -49,6 +49,9 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Grab failures in a row before the session stops (see `capture_once`).
+pub const MAX_GRAB_FAILURES: u32 = 20;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -65,6 +68,7 @@ pub struct Client<T: Transport> {
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
+    grab_failures: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
@@ -100,6 +104,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
+            grab_failures: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
@@ -204,7 +209,23 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        // A grab can fail for a moment (a window moved or closed between the
+        // window list and the read). No frame this tick; the next one retries.
+        // Many failures in a row mean capture is broken: stop with the reason.
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(f) => {
+                self.grab_failures = 0;
+                f
+            }
+            Err(e) => {
+                self.grab_failures += 1;
+                if self.grab_failures >= MAX_GRAB_FAILURES {
+                    return Err(format!("capture failed {MAX_GRAB_FAILURES} times in a row: {e}"));
+                }
+                self.log.push(format!("no frame: grab failed: {e}"));
+                return Ok(false);
+            }
+        };
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));

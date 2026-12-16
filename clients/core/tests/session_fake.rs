@@ -9,6 +9,7 @@ use freefall_client_core::media;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::session::MAX_GRAB_FAILURES;
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -330,6 +331,37 @@ fn private_capture_stops_for_good_when_the_pid_is_reused() {
     assert!(brain.idle(), "nothing sent after the guard tripped");
     assert_eq!(*h.grabs.borrow(), 2);
     assert!(c.log.iter().any(|l| l.contains("pid was reused")));
+}
+
+#[test]
+fn a_failed_grab_skips_one_frame_and_many_in_a_row_stop() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.fail_grabs.borrow_mut() = 1;
+    assert!(!c.capture_once().unwrap(), "no frame this tick");
+    assert!(brain.idle(), "nothing sent for a failed grab");
+    assert!(c.log.iter().any(|l| l.contains("grab failed")));
+    assert!(c.capture_once().unwrap(), "the next grab sends a frame");
+    assert_eq!(brain.expect("media")["seq"], json!(1));
+    while !brain.idle() {}
+
+    // A success resets the count: only failures in a row stop the session.
+    *h.fail_grabs.borrow_mut() = MAX_GRAB_FAILURES - 1;
+    for _ in 1..MAX_GRAB_FAILURES {
+        assert!(!c.capture_once().unwrap());
+    }
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+
+    *h.fail_grabs.borrow_mut() = u32::MAX;
+    for _ in 1..MAX_GRAB_FAILURES {
+        assert!(!c.capture_once().unwrap());
+    }
+    let err = c.capture_once().unwrap_err();
+    assert!(
+        err.contains("20 times in a row") && err.contains("window gone"),
+        "{err}"
+    );
+    assert!(brain.idle());
 }
 
 #[test]
