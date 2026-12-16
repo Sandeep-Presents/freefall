@@ -92,16 +92,26 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+On a Windows desktop, `scripts/e2e.ps1` runs all of it (one process per test,
+as the client runs): `pwsh clients/windows/scripts/e2e.ps1`. It needs a Python
+with the brain installed (the repo's `.venv` by default) and the MSVC Rust
+toolchain pinned in CI. Install it once with
+`rustup toolchain install 1.98.1-x86_64-pc-windows-msvc`. The runner selects
+it explicitly. Use a desktop you can dedicate to the tests, since the hook
+test sends Esc to the foreground window and the drive test briefly holds
+Shift.
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+## What has run on real Windows
+
+`tests/e2e_windows.rs` passed all four tests on a real Windows desktop in
+December 2026, with the MSVC toolchain: capture (monitor and per-window, the
+first-frame wait), the WIC JPEG settings, the UIA cache request and pattern
+calls, posted background messages, drive SendInput (held keys tracked and
+released), the hooks (the user's Esc twice vs the agent's tagged Esc), and
+the fixture's element numbering. Still unexercised there: the MSI (no build
+has run on a real machine yet) and `windows-latest` CI (waiting on GitHub
+Actions billing). The OS-neutral modules listed above are fully tested on
+macOS too.
 
 ## Packaging
 
