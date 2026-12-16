@@ -32,6 +32,8 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var ended: Date?
     var mode: String
     var notes: [String] = []
+    /// This task's and the day's cost, when the brain tracks spend (#152).
+    var spend: Spend? = nil
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
@@ -60,11 +62,12 @@ enum TaskBook {
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
+            if let s = t.spend { tasks[i].spend = s }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+                                    mode: mode, notes: t.notes ?? [], spend: t.spend), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)
     }
@@ -153,6 +156,13 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    /// Settings > Models: pause new tasks once today's priced spend reaches
+    /// this (0 = no cap). Passed to the brain as --daily-budget (#152).
+    @Published var dailyBudgetUsd: Double { didSet { defaults.set(dailyBudgetUsd, forKey: "dailyBudgetUsd") } }
+    /// Today's spend as the brain last reported it (nil: not reported yet).
+    @Published var daySpendUsd: Double?
+    /// Runs today whose model price is unknown: they cannot be capped.
+    @Published var daySpendUnknown = 0
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -390,6 +400,7 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
+        dailyBudgetUsd = d.object(forKey: "dailyBudgetUsd") as? Double ?? 0
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -449,7 +460,11 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        var out = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+        if dailyBudgetUsd > 0 { out += ["--daily-budget", String(dailyBudgetUsd)] }
+        return out
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -1073,6 +1088,7 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if let s = t.spend { daySpendUsd = s.day_usd; daySpendUnknown = s.day_unknown ?? 0 }
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {

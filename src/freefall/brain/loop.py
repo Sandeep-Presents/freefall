@@ -341,6 +341,10 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
+        # Token counts summed over this run's turns (spend accounting in
+        # the session that owns this brain).
+        self.run_in_tokens = 0
+        self.run_out_tokens = 0
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
@@ -1450,6 +1454,9 @@ class Brain:
                 except Exception:
                     pass
         pt = getattr(self.provider, "timing", None)
+        if pt is not None:
+            self.run_in_tokens += pt.input_tokens or 0
+            self.run_out_tokens += pt.output_tokens or 0
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000

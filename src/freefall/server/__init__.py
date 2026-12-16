@@ -21,7 +21,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
-from .session import Session
+from .session import Session, SpendCapReached
 
 
 def socket_path(port):
@@ -70,6 +70,8 @@ class Hub:
                     await s.emit("error", code="dry_run_only", message=str(exc))
                 except MissingKey as exc:
                     await s.emit("error", code="missing_key", message=str(exc))
+                except SpendCapReached as exc:
+                    await s.emit("error", code="spend_cap", message=str(exc))
                 except (
                     ValueError,
                     TypeError,

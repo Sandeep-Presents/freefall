@@ -51,6 +51,10 @@ HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
 
+class SpendCapReached(ValueError):
+    """Today's priced spend reached daily_budget_usd: the task is refused."""
+
+
 class LiveStartError(ValueError):
     """Live mode did not start, and the client already got a live.state saying why."""
 
@@ -302,6 +306,12 @@ class Session:
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
+        # Today's spend so far (data_dir/spend.json) and the cost of each
+        # finished task, shown in task.updated (#152).
+        from ..spend import SpendLedger
+
+        self.spend = SpendLedger(getattr(cfg, "data_dir", ""))
+        self._spend: dict[int, dict] = {}
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -752,7 +762,7 @@ class Session:
     def describe(self, t):
         if t is None:
             raise ValueError("unknown task")
-        return dict(
+        d = dict(
             task_id=t.id,
             title=t.title,
             state="stopped" if t.id in self.stopped else t.status,
@@ -761,6 +771,9 @@ class Session:
             # memory keeps only these, never a task the model added.
             origin="user" if t.id in self.user_tasks else "model",
         )
+        if (s := self._spend.get(t.id)) is not None:
+            d["spend"] = s
+        return d
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
@@ -937,6 +950,16 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+        # The cap pauses the task that would pass it; instant commands and
+        # routine replays without a planner handoff stay free (#152).
+        if self.spend.over(self.cfg.daily_budget_usd):
+            from ..spend import fmt
+
+            raise SpendCapReached(
+                f"Today's spend reached the ${self.cfg.daily_budget_usd:g} daily cap "
+                f"(spent {fmt(self.spend.usd)} so far). Raise the cap in Settings > Models "
+                "or in daily_budget_usd, or wait until tomorrow."
+            )
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1039,10 +1062,27 @@ class Session:
             raise
         except Exception as exc:
             await self.task_crashed(t, exc)
+        finally:
+            self._record_spend(b, t)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    def _record_spend(self, b, t):
+        """Charge the run's tokens to today's ledger; the figure rides the
+        task.updated that publishes it (#152). Runs priced `unknown` are
+        counted, not hidden."""
+        from ..spend import task_cost
+
+        provider = getattr(b, "provider", None)
+        usd = task_cost(
+            getattr(provider, "name", "") or "",
+            getattr(b, "run_in_tokens", 0),
+            getattr(b, "run_out_tokens", 0),
+        )
+        self.spend.add(usd)
+        self._spend[t.id] = self.spend.summary(usd)
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1211,6 +1251,8 @@ class Session:
             return
         try:
             await agent.close()
+            with suppress(Exception):
+                self.spend.add(agent.summary().get("cost_usd") or 0.0)
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:

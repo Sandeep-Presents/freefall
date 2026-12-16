@@ -77,3 +77,20 @@ import Testing
         #expect(throws: MediaFrame.DecodeError.unknownKind(9)) { try MediaFrame.decode(Data(repeating: 9, count: 13)) }
     }
 }
+
+extension ProtocolTests {
+    @Test func taskUpdatedDecodesSpend() throws {
+        let env = try Envelope.decode(#"{"type":"task.updated","id":"e","ts":1,"data":{"task_id":3,"state":"done","title":"Search","spend":{"task_usd":0.0312,"day_usd":0.41,"day_unknown":1}}}"#)
+        let t = try env.payload(TaskUpdated.self)
+        #expect(t.spend?.task_usd == 0.0312)
+        #expect(t.spend?.day_usd == 0.41)
+        #expect(t.spend?.day_unknown == 1)
+    }
+
+    @Test func taskUpdatedSpendNullTaskUsdMeansUnpriced() throws {
+        let env = try Envelope.decode(#"{"type":"task.updated","id":"e","ts":1,"data":{"task_id":4,"state":"done","title":"x","spend":{"task_usd":null,"day_usd":0.0,"day_unknown":2}}}"#)
+        let t = try env.payload(TaskUpdated.self)
+        #expect(t.spend?.task_usd == nil)
+        #expect(t.spend?.day_unknown == 2)
+    }
+}

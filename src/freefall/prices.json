@@ -1,0 +1,9 @@
+{
+  "comment": "USD per 1M tokens, paid tier. A model not listed here costs 'unknown', never $0; local and subscription providers always cost $0 (see spend.py). Add or update a row when a planner model's list price is known.",
+  "models": {
+    "google/gemini-3.1-flash-lite": {"in": 0.25, "out": 1.50, "date": "2026-12-14", "source": "list prices mirrored from live/base.py PRICES"},
+    "gemini-3.1-flash-lite": {"in": 0.25, "out": 1.50, "date": "2026-12-14", "source": "list prices mirrored from live/base.py PRICES"},
+    "gemini-3.5-flash-lite": {"in": 0.30, "out": 2.50, "date": "2026-12-14", "source": "list prices mirrored from live/base.py PRICES"},
+    "gpt-6-luna": {"in": 0.10, "out": 0.50, "date": "2026-12-14", "source": "list prices mirrored from live/base.py PRICES"}
+  }
+}

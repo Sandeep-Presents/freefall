@@ -96,3 +96,23 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@MainActor @Test func spendRidesTaskUpdatedIntoTheRecordAndDayTotal() throws {
+    let env = try Envelope.decode(#"{"type":"task.updated","id":"e","ts":1,"data":{"task_id":1,"state":"done","title":"check mail","spend":{"task_usd":0.03,"day_usd":0.41,"day_unknown":1}}}"#)
+    let upd = try env.payload(TaskUpdated.self)
+    let store = UserDefaults(suiteName: "TaskBookTests.\(UUID().uuidString)")!
+    let state = AppState(store: store)
+    state.taskUpdated(upd)
+    #expect(state.tasks[0].spend?.task_usd == 0.03)
+    #expect(state.daySpendUsd == 0.41)
+    #expect(state.daySpendUnknown == 1)
+}
+
+@MainActor @Test func brainArgumentsCarryTheDailyCapOnlyWhenSet() {
+    let store = UserDefaults(suiteName: "TaskBookTests.\(UUID().uuidString)")!
+    let state = AppState(store: store)
+    #expect(!state.brainArguments.contains("--daily-budget"))
+    state.dailyBudgetUsd = 5
+    #expect(state.brainArguments.contains("--daily-budget"))
+    #expect(state.brainArguments.contains("5.0"))
+}

@@ -119,6 +119,7 @@ struct HistoryView: View {
             : t.started.formatted(.dateTime.day().month(.abbreviated))
         var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) actions · \(String(format: "%.1f s", t.duration))"
         if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
+        if let spend = t.spend { s += " · \(PopoverView.usd(spend.task_usd))" }
         return s
     }
 

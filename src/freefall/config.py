@@ -193,6 +193,9 @@ class Config:
     max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Daily spend cap in USD (priced models only; unpriced runs are counted,
+    # not capped). 0 = no cap. Today's total lives in data_dir/spend.json.
+    daily_budget_usd: float = 0.0
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -488,6 +491,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         raise ConfigError(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
+        )
+    if cfg.daily_budget_usd < 0:
+        raise ConfigError(
+            "daily_budget_usd must be 0 (no cap) or more "
+            "(check --daily-budget, FREEFALL_DAILY_BUDGET_USD or the config file)"
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")

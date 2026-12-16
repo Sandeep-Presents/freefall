@@ -620,12 +620,21 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
     }
 }
 
+/// What a task and the day cost, reported by brains that track spend (#152).
+/// `task_usd` null = the model's price is unknown, never $0.
+public struct Spend: Codable, Equatable, Sendable {
+    public var task_usd: Double?
+    public var day_usd: Double?
+    public var day_unknown: Int?
+}
+
 public struct TaskUpdated: Codable, Equatable, Sendable {
     public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
     public var title: String
     public var notes: [String]?
+    public var spend: Spend? = nil
     /// "user" when the user started it (typed, spoken, re-activated); "model"
     /// for a task the model added. Memory keeps only "user" tasks.
     public var origin: String?
@@ -658,6 +667,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         }
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
+        spend = try? c.decode(Spend.self, forKey: .spend)
     }
 }
 

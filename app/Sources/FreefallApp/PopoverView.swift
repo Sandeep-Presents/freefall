@@ -312,6 +312,7 @@ struct PopoverView: View {
                     StepGlyph(status: t.landed ? .done : .failed)
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
+                    if let s = t.spend { Text(Self.usd(s.task_usd)).font(T.caption).foregroundStyle(P.ink3).frame(width: 44, alignment: .trailing) }
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
@@ -326,8 +327,19 @@ struct PopoverView: View {
             Button("History", action: openHistory).buttonStyle(LinkButton())
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()
+            if let usd = state.daySpendUsd {
+                Text("today \(Self.usd(usd))" + (state.daySpendUnknown > 0 ? " +\(state.daySpendUnknown) unpriced" : ""))
+                    .font(T.caption).foregroundStyle(P.ink3)
+                    .accessibilityLabel("Today's spend")
+            }
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
+    }
+
+    /// $0.03 for a priced run, "unknown" when the model's price is not listed.
+    static func usd(_ v: Double?) -> String {
+        guard let v else { return "unknown" }
+        return v >= 0.005 ? String(format: "$%.2f", v) : String(format: "$%.4f", v)
     }
 
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
