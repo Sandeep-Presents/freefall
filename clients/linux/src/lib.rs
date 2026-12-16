@@ -57,7 +57,12 @@ use freefall_client_core::session::UserMonitor;
 
 use crate::monitor::ChannelMonitor;
 
-pub const CLIENT_NAME: &str = "freefall-linux/0.1";
+pub const CLIENT_NAME: &str = concat!(
+    "freefall-linux/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
@@ -278,6 +283,12 @@ mod linux {
 mod tests {
     use super::*;
     use freefall_client_core::protocol::platform_of;
+
+    #[test]
+    fn client_name_reports_the_package_release() {
+        let release = CLIENT_NAME.strip_prefix("freefall-linux/").unwrap();
+        assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
+    }
 
     #[test]
     fn disclosure_platform_and_the_stop_monitor_rule() {

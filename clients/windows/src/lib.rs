@@ -33,7 +33,12 @@ pub mod win;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
-pub const CLIENT_NAME: &str = "freefall-windows/0.1";
+pub const CLIENT_NAME: &str = concat!(
+    "freefall-windows/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
@@ -99,6 +104,12 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_name_reports_the_package_release() {
+        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
+    }
 
     #[test]
     fn the_disclosure_names_what_is_shared() {
