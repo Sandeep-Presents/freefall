@@ -188,6 +188,9 @@ impl<T: Transport> Client<T> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
+        // Live layout first (#748): bounds, windows and input must agree
+        // with the OS right now, not with startup coordinates.
+        self.b.capture.refresh();
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
