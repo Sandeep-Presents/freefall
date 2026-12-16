@@ -218,6 +218,40 @@ def test_session_uses_the_target_app_before_the_reported_front_app(tmp_path):
         s.tasks.close()
 
 
+@pytest.mark.parametrize(
+    "platform, target, expected",
+    [
+        ("windows", r"C:\Windows\System32\NOTEPAD.EXE", "short note"),
+        ("windows", "C:/Program Files/Tools/notepad.exe", "short note"),
+        ("windows", r"C:\Custom\notepad.exe", "specific note"),
+        ("windows", r"C:\Windows\notepad++.exe", None),
+        ("windows", r"C:\Windows\Notepad", None),
+        ("macos", "C:/Windows/notepad.exe", None),
+        ("linux", r"C:\Windows\notepad.exe", None),
+    ],
+)
+def test_private_notes_use_the_windows_executable_name_only_as_a_fallback(tmp_path, store, platform, target, expected):
+    from freefall.providers.fake import FakeProvider
+
+    store.add("Notepad", "short note")
+    store.add(r"C:\Custom\Notepad.exe", "specific note")
+    store.add("Paint", "unrelated note")
+    s = session(tmp_path)
+    try:
+        asyncio.run(s.create({"platform": platform, "target_app": target}))
+        s.state["frontmost_app"] = "Paint"
+        s.ring.push(Frame(b"\xff\xd8jpeg", 1280, 800, s.clock.now()))
+        provider = FakeProvider(script='done "ok"\n')
+        brain = s.brain(planning=True, model=provider)
+        assert asyncio.run(brain.run("check")).status == "done"
+        context = provider.calls[0]["messages"][1].content
+        seen = [note for note in ("short note", "specific note", "unrelated note") if note in context]
+        assert seen == ([expected] if expected else [])
+        assert s.target_app == target
+    finally:
+        s.tasks.close()
+
+
 def test_notes_off_in_the_config_sends_none(tmp_path):
     s = session(tmp_path, app_notes=False)
     try:
