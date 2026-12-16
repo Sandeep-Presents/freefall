@@ -95,7 +95,11 @@ twice into a stop while ignoring the agent's own tagged Esc.
 On a Windows desktop, `scripts/e2e.ps1` runs all of it (one process per test,
 as the client runs): `pwsh clients/windows/scripts/e2e.ps1`. It needs a Python
 with the brain installed (the repo's `.venv` by default) and the MSVC Rust
-toolchain.
+toolchain pinned in CI. Install it once with
+`rustup toolchain install 1.98.1-x86_64-pc-windows-msvc`. The runner selects
+it explicitly. Use a desktop you can dedicate to the tests, since the hook
+test sends Esc to the foreground window and the drive test briefly holds
+Shift.
 
 ## What has run on real Windows
 
