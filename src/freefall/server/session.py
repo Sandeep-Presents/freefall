@@ -632,10 +632,28 @@ class Session:
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
                 ):
                     raise ValueError("invalid frame metadata")
+                for key in ("display_index", "display_count"):
+                    if key in d and (type(d[key]) is not int or not 1 <= d[key] <= 16):
+                        raise ValueError("invalid frame metadata")
+                if "pointer" in d and type(d["pointer"]) is not bool:
+                    raise ValueError("invalid frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
                         f.meta.update(
-                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
+                            {
+                                k: d[k]
+                                for k in (
+                                    "display",
+                                    "scale",
+                                    "changed_rect",
+                                    "region",
+                                    "windows",
+                                    "display_index",
+                                    "display_count",
+                                    "pointer",
+                                )
+                                if k in d
+                            }
                         )
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:

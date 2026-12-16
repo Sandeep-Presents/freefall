@@ -128,6 +128,9 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    var extraCapturers: [ScreenCapturer] = []
+    var multiDisplayCapture = false
+    var multiSeq: UInt32 = 0
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
@@ -309,7 +312,7 @@ public final class ClientSession {
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
-        capturer?.stop()
+        stopCapture()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
@@ -376,19 +379,32 @@ public final class ClientSession {
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
 
+    /// Screen mode with `displays = all`: capture every active display.
+    var allDisplaysMode: Bool { config.capture.allDisplays && config.captureMode == .screen && !config.isPrivate }
+
+    func stopCapture() {
+        capturer?.stop()
+        extraCapturers.forEach { $0.stop() }
+        extraCapturers.removeAll()
+        multiDisplayCapture = false
+    }
+
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
-    func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+    func newCapturer(displayID: CGDirectDisplayID? = nil, displayIndex: Int? = nil, displayCount: Int? = nil) -> ScreenCapturer {
+        var o = configCapture()
+        if let displayID { o.displayID = displayID }
+        let c = ScreenCapturer(options: o, clock: clock) { [weak self] f in
+            DispatchQueue.main.async {
+                if let displayIndex, let displayCount {
+                    self?.sendFrame(f, displayIndex: displayIndex, displayCount: displayCount)
+                } else {
+                    self?.sendFrame(f)
+                }
+            }
         }
         c.seq = max(c.seq, lastFrameSeq)
-        return c
-    }
-
-    func startCapture() {
-        let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
             DispatchQueue.main.async { self?.heldFrames(why, since: since) }
@@ -403,6 +419,39 @@ public final class ClientSession {
                 }
             }
         }
+        return c
+    }
+
+    func startCapture() {
+        stopCapture()
+        let displays = allDisplaysMode ? Displays.all() : []
+        if !displays.isEmpty {
+            multiDisplayCapture = true
+            multiSeq = max(multiSeq, lastFrameSeq)
+            let count = displays.count
+            var made: [ScreenCapturer] = []
+            for (i, d) in displays.enumerated() {
+                made.append(newCapturer(displayID: d.id, displayIndex: i + 1, displayCount: count))
+            }
+            capturer = made.first
+            extraCapturers = Array(made.dropFirst())
+            capturing = true
+            for c in made {
+                Task {
+                    do { try await c.start() } catch {
+                        await MainActor.run {
+                            if c === self.capturer {
+                                self.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission)
+                            } else {
+                                self.events.log("capture failed on a secondary display")
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        let c = newCapturer()
         capturer = c
         capturing = true
         Task {
@@ -453,7 +502,7 @@ public final class ClientSession {
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let self, self.connection.isOpen, !self.capturing else { return }
-                self.capturer?.stop()
+                self.stopCapture()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
             }
@@ -611,8 +660,30 @@ public final class ClientSession {
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
+    /// Multi-display frame metadata: a global sequence and current pointer display.
+    static func multiDisplayFrame(_ f: CapturedFrame, seq: UInt32, index: Int, count: Int,
+                                  pointerDisplay: CGDirectDisplayID?) -> CapturedFrame
+    {
+        var f = f
+        f.seq = seq
+        f.displayIndex = index
+        f.displayCount = count
+        f.pointer = pointerDisplay == f.display.id
+        return f
+    }
+
     func sendFrame(_ f: CapturedFrame) {
+        sendFrame(f, displayIndex: nil, displayCount: nil)
+    }
+
+    func sendFrame(_ f: CapturedFrame, displayIndex: Int?, displayCount: Int?) {
         guard connection.isOpen, mayTalk else { return }
+        var f = f
+        if multiDisplayCapture, let displayIndex, let displayCount {
+            multiSeq &+= 1
+            f = Self.multiDisplayFrame(f, seq: multiSeq, index: displayIndex, count: displayCount,
+                                       pointerDisplay: Displays.containing(Displays.pointer)?.id)
+        }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
@@ -620,7 +691,8 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect,
+                       display: multiDisplayCapture ? f.display.id : nil)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
@@ -1158,7 +1230,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest
+        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }

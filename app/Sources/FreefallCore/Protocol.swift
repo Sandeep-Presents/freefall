@@ -454,8 +454,14 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// Multi-display capture: 1-based display number and total display count.
+    public var display_index: Int?
+    public var display_count: Int?
+    /// True on the display that holds the pointer; commands without a dN prefix use it.
+    public var pointer: Bool?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, displayIndex: Int? = nil, displayCount: Int? = nil,
+                pointer: Bool? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -465,6 +471,9 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.display_index = displayIndex
+        self.display_count = displayCount
+        self.pointer = pointer
     }
 }
 

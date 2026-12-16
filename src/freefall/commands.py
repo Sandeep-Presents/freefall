@@ -642,6 +642,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    displays: dict[int, tuple[int, int]] | None = None  # multi-display: index -> frame (w, h)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -672,13 +673,35 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        display: int | None = None
+        dm = re.match(r"^d(\d{1,2})[:\s]+(.+)$", line.strip(), re.I)
+        if dm:
+            after = dm.group(2)
+            first = re.match(r"([A-Za-z_]+)\b", after)
+            v = first.group(1).lower() if first else ""
+            v = VERB_ALIASES.get(v, v)
+            if v in VERBS or v in INK_VERBS:
+                display = int(dm.group(1))
+                if not 1 <= display <= 16 or (self.displays is not None and display not in self.displays):
+                    self.count += 1
+                    return [
+                        Rejected(raw=line.strip(), reason=f"no display {display} in this turn", index=self.count - 1)
+                    ]
+                line = after
+        if display is not None:
+            w, h = (self.displays or {}).get(display, (self.width, self.height))
+        else:
+            w, h = self.width, self.height
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
             if isinstance(p, Command):
-                p = grid_to_frame(p, self.width, self.height)
+                p = grid_to_frame(p, w, h)
         else:
-            p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
+            p = parse_line(line, width=w, height=h, index=self.count, elements=self.elements)
+        if isinstance(p, Command) and display is not None:
+            p.args["display"] = display
+            p.source = f"d{display} {p.as_written}"
         if p is None:
             if stripped:
                 self.prose.append(stripped)

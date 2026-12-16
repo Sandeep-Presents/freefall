@@ -132,14 +132,16 @@ public enum Disclosure {
     /// The first-run screen, shown once before any frame is sent. With
     /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
     /// With memory on (the default) it also says what memory sends.
-    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
+    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false,
+                                displayCount: Int = 1) -> String {
+        let screens = displayCount > 1 ? "your \(displayCount) screens" : "your screen"
         guard !recipients.isEmpty else {
-            let base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+            let base = "Freefall reads \(screens), your voice and the text of the app you are using on this Mac only, while it is running."
             return memoryOn ? base + " " + memoryLocal : base
         }
         let base = voiceLocal
-            ? "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
+            ? "Freefall sends \(screens) and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
+            : "Freefall sends \(screens), your voice and the text of the app you are using to \(list(recipients)), while it is running."
         return memoryOn ? base + " " + memorySent : base
     }
 
@@ -172,10 +174,10 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
+                                memoryOn: Bool = false, displayCount: Int = 1) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
-                 voiceLocal: voiceLocal, memoryOn: memoryOn)
+                 voiceLocal: voiceLocal, memoryOn: memoryOn, displayCount: displayCount)
     }
 
     /// What the user agreed to: the set of companies named in the disclosure
@@ -229,28 +231,37 @@ public enum Disclosure {
     /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
     /// frames stay with the brain on this Mac until you ask: "Shared with
     /// OpenAI when you ask".
-    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
+    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
+                                    displayCount: Int = 1) -> String {
         let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
         if capture == .app && app == nil { return "Private: no app picked" }
         if recipients.isEmpty { return "Stays on this Mac" }
-        guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
+        let screens = displayCount > 1 ? "\(displayCount) screens" : "Screen"
+        guard active else {
+            if capture == .screen && displayCount > 1 {
+                return "\(displayCount) screens shared with \(list(recipients)) when you ask"
+            }
+            return "Shared with \(list(recipients)) when you ask"
+        }
+        return "\(capture == .screen ? screens : app ?? "") → \(recipients.joined(separator: ", "))"
     }
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.
     public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
-                                 voiceLocal: Bool = false) -> String {
+                                 voiceLocal: Bool = false, displayCount: Int = 1) -> String {
         let stays = voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
+            let screens = displayCount > 1 ? "your \(displayCount) screens" : "your screen"
+            let Screens = displayCount > 1 ? "Your \(displayCount) screens" : "Your screen"
+            if recipients.isEmpty { return "\(Screens), voice and app text stay on this Mac" }
             if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
+                return active ? "Sending \(screens) and app text to \(list(recipients))\(stays)"
+                    : "Shared with \(list(recipients)) when you ask: \(screens) and app text\(stays)"
             }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
+            return active ? "Sending \(screens), voice and app text to \(list(recipients))"
+                : "Shared with \(list(recipients)) when you ask: \(screens), voice and app text"
         case .app:
             guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
             if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }

@@ -55,6 +55,12 @@ on one side and not here fails the tests.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
+- Multi-display capture: clients with `displays = all` send one frame stream per
+  display with a single increasing sequence and set `display_index`,
+  `display_count` and `pointer` on `media.frame.meta`. The planner uses `d<N>`
+  before a command to aim at display N; the brain sends that display's
+  `frame_seq` with the wire command. Without a prefix, commands use the
+  pointer's display. The default (pointer display only) is unchanged.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.

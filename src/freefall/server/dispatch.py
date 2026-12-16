@@ -252,7 +252,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if stale(cmd, frame, s.ring.newest_for_display(frame.meta.get("display")), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -298,7 +298,7 @@ class WireSink(Executor):
                     line=cmd.raw,
                     frame_t=frame.t,
                     decided_t=decided,
-                    posted_t=client_to_session(reply.get("at"), s.ring.newest()),
+                    posted_t=client_to_session(reply.get("at"), s.ring.newest_for_display(frame.meta.get("display"))),
                     acked_t=acked,
                 )
             )

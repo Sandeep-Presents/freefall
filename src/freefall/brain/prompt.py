@@ -318,6 +318,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    displays: list[Frame] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -338,14 +339,34 @@ def build_context(
                 "and sends, deletes, payments and credentials still need the user's confirmation):"
             )
             lines.extend(f"- {line}" for line in app_lines)
-    screen = f"Screenshot: {frame.width}x{frame.height} px"
-    if d is not None:
-        unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
-        screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
-    screen += f", captured at t={frame.t:.2f}s"
-    if grid:
-        screen += "; write every X Y on the 0-1000 grid"
-    lines.append(screen)
+    unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
+    if displays and len(displays) > 1:
+        primary = next((i for i, f in enumerate(displays, 1) if f.meta.get("pointer") is True), len(displays))
+        lines.append(
+            "Screenshots attached in this order (each command's coordinates are pixels in that display's own screenshot):"
+        )
+        for i, f in enumerate(displays, 1):
+            fd = f.display
+            tag = f"Display {i}: {f.width}x{f.height} px"
+            if fd is not None:
+                tag += f" of display {fd.display_id} ({fd.width_pt:.0f}x{fd.height_pt:.0f} {unit})"
+            tag += f", captured at t={f.t:.2f}s"
+            if f.meta.get("pointer") is True:
+                tag += ", pointer is here"
+            lines.append(tag)
+        where = "0-1000 grid" if grid else "pixels"
+        lines.append(
+            f"Prefix a command with d<N> to use display N (e.g. d2 click 100 200); without a prefix, commands use display "
+            f"{primary} (the pointer's display). Coordinates are on the {where} of that display's screenshot."
+        )
+    else:
+        screen = f"Screenshot: {frame.width}x{frame.height} px"
+        if d is not None:
+            screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
+        screen += f", captured at t={frame.t:.2f}s"
+        if grid:
+            screen += "; write every X Y on the 0-1000 grid"
+        lines.append(screen)
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:

@@ -207,6 +207,8 @@ public struct FrameHistory: Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        /// Multi-display capture: which display this frame came from (nil = single display).
+        public var display: UInt32?
     }
 
     public var staleMs: Double
@@ -218,8 +220,8 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, display: UInt32? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, display: display))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
@@ -231,7 +233,9 @@ public struct FrameHistory: Sendable {
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
         guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
         guard (now - base.ts) * 1000 > staleMs else { return false }
-        let later = entries.filter { $0.seq > seq }
+        let later = entries.filter { e in
+            e.seq > seq && (e.display == nil || base.display == nil || e.display == base.display)
+        }
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }
         for e in later {

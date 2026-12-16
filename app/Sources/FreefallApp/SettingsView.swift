@@ -250,6 +250,12 @@ struct SettingsView: View {
                         Text("Pick an app").tag("")
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
+                } else {
+                    Toggle("Share all displays", isOn: $state.shareAllDisplays)
+                    Text(state.shareAllDisplays
+                         ? "One screenshot per active display goes each turn; the display with the pointer is the main one. Commands use dN for display N."
+                         : "Off: only the display under the pointer is shared. Private mode always shares only the chosen app.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen

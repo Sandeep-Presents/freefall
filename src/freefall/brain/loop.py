@@ -1599,8 +1599,17 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
-        frame = frames[-1]
+        display_frames = self.ring.latest_per_display()
+        multi = len(display_frames) > 1 and all(
+            isinstance(f.meta.get("display_count"), int) and f.meta["display_count"] > 1 for f in display_frames
+        )
+        frames = display_frames if multi else self.ring.latest(self.cfg.frames_per_turn)
+        frame = next((f for f in frames if f.meta.get("pointer") is True), frames[-1]) if multi else frames[-1]
+        display_by_index: dict[int, Frame] = {}
+        if multi:
+            for i, f in enumerate(frames, 1):
+                idx = f.meta.get("display_index")
+                display_by_index[idx if isinstance(idx, int) and 1 <= idx <= 16 else i] = f
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -1651,6 +1660,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            displays=frames if multi else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1686,7 +1696,13 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            displays={i: (f.width, f.height) for i, f in display_by_index.items()} if multi else None,
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -1696,10 +1712,10 @@ class Brain:
                 item = await queue.get()
                 if item is None:
                     return
-                cmd, timing, assessment, plan = item
+                cmd, timing, assessment, plan, cmd_frame = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
-                await self._dispatch(cmd, timing, frame, assessment, plan)
+                await self._dispatch(cmd, timing, cmd_frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
@@ -1739,22 +1755,25 @@ class Brain:
                     continue
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
+                cmd_frame = display_by_index.get(p.args.get("display"), frame) if p.args.get("display") else frame
+                cmd_obs_t = max(cmd_frame.t, cmd_frame.meta.get("verified_t", cmd_frame.t))
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
                     command=p.raw,
-                    frame_t=obs_t,
+                    frame_t=cmd_obs_t,
                     request_t=request_t,
                     headers_t=headers_t,
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
-                self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                shown = p.source if multi and p.source else p.raw
+                self.print(f"cmd {turn}.{n_cmds}  {shown}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                assessment = asyncio.create_task(self.gate.assess(p, cmd_frame, context, **plan))
                 assessments.append(assessment)
-                queue.put_nowait((p, t, assessment, plan))
+                queue.put_nowait((p, t, assessment, plan, cmd_frame))
                 if p.verb == "done":
                     done_queued = True
 

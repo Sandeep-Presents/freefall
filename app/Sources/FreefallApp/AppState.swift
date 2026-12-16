@@ -192,6 +192,19 @@ final class AppState: ObservableObject {
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
+    /// Screen mode: capture every active display, one frame each per turn.
+    /// Turning it on after the disclosure was accepted shows the updated
+    /// disclosure (how many screens are shared) before the next session.
+    @Published var shareAllDisplays: Bool {
+        didSet {
+            defaults.set(shareAllDisplays, forKey: "shareAllDisplays")
+            if shareAllDisplays && !oldValue && disclosureAccepted {
+                needsDisclosure = true
+                showDisclosure()
+            }
+            captureChanged(oldValue != shareAllDisplays)
+        }
+    }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
@@ -403,6 +416,7 @@ final class AppState: ObservableObject {
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
+        shareAllDisplays = d.object(forKey: "shareAllDisplays") as? Bool ?? false
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
@@ -496,8 +510,14 @@ final class AppState: ObservableObject {
         Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
+    /// Screens shared in the next session: all active displays only in screen mode with the option on.
+    var sharedDisplayCount: Int {
+        captureMode == .screen && shareAllDisplays ? max(1, Displays.all().count) : 1
+    }
+
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled,
+                            displayCount: sharedDisplayCount)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -510,7 +530,7 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, displayCount: sharedDisplayCount)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -549,7 +569,7 @@ final class AppState: ObservableObject {
 
     var menuBarTitle: String {
         Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+                                active: menuBarActivity.isActive, displayCount: sharedDisplayCount)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -739,6 +759,7 @@ final class AppState: ObservableObject {
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.capture.allDisplays = shareAllDisplays && captureMode == .screen
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)

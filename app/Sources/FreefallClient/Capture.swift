@@ -24,12 +24,17 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// Multi-display capture (`displays = all`): 1-based display number, count and pointer flag.
+    public var displayIndex: Int?
+    public var displayCount: Int?
+    public var pointer: Bool?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
-                  captured: captured.map { min($0, ts) })
+                  captured: captured.map { min($0, ts) },
+                  displayIndex: displayIndex, displayCount: displayCount, pointer: pointer)
     }
 }
 
@@ -57,6 +62,8 @@ public struct CaptureOptions: Sendable {
     /// targets for the model to point at. The window mask still applies.
     public var cropToTarget = true
     public var displayID: CGDirectDisplayID = CGMainDisplayID()
+    /// `displays = all`: capture every active display (screen mode only; Private mode ignores it).
+    public var allDisplays = false
     public init() {}
 }
 

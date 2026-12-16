@@ -62,6 +62,31 @@ class FrameRing:
         with self._lock:
             return self._frames[-1] if self._frames else None
 
+    def latest_per_display(self) -> list[Frame]:
+        """Newest kept frame for each display, ordered by display_index then id."""
+        with self._lock:
+            by: dict[int, Frame] = {}
+            for f in self._frames:
+                d = f.meta.get("display")
+                if isinstance(d, int):
+                    by[d] = f
+            frames = list(by.values())
+
+        def order(f: Frame):
+            idx = f.meta.get("display_index")
+            return (idx if isinstance(idx, int) else 10**9, f.meta.get("display", 0), f.seq)
+
+        return sorted(frames, key=order)
+
+    def newest_for_display(self, display: int | None) -> Frame | None:
+        """Newest frame from one display, or the newest overall when absent."""
+        with self._lock:
+            if display is not None:
+                for f in reversed(self._frames):
+                    if f.meta.get("display") == display:
+                        return f
+            return self._frames[-1] if self._frames else None
+
     @property
     def seq(self) -> int:
         return self._seq

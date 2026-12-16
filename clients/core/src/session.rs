@@ -226,6 +226,9 @@ impl<T: Transport> Client<T> {
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
+            display_index: None,
+            display_count: None,
+            pointer: None,
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((

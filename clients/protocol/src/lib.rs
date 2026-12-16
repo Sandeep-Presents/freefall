@@ -213,6 +213,12 @@ pub struct FrameMeta {
     /// showing it, even when the frame arrives before the acknowledgement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_index: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
