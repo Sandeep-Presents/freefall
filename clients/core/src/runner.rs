@@ -154,6 +154,47 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
 
 /// [`run_with`] that hands each line to `output` as it comes, so command
 /// results and replies stay visible even when the task fails.
+/// Exit lines for a finished run (#793): what the first capture did, the
+/// connection-check note, results/says/stop/release, and the session log
+/// (capture refusals included). Pure so the silent-exit regressions are
+/// unit-testable without a transport; `run_with_output` prints these.
+pub fn exit_lines(
+    sent_frame: bool,
+    bare_run: bool,
+    log: &[String],
+    results: &[(String, bool, Option<String>)],
+    said: &[String],
+    stopped: bool,
+    released: &[String],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if sent_frame {
+        lines.push("first frame sent".into());
+    } else {
+        let why = log.last().cloned().unwrap_or_else(|| "no frame sent".into());
+        lines.push(format!("no frame sent: {why}"));
+    }
+    if bare_run {
+        lines.push("connection check only (no --text): exiting".into());
+    }
+    for (cmd_id, ok, error) in results {
+        lines.push(format!("{cmd_id} ok={ok} {}", error.as_deref().unwrap_or_default()));
+    }
+    for s in said {
+        lines.push(format!("say: {s}"));
+    }
+    if stopped {
+        lines.push("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        lines.push(format!("released: {}", released.join(", ")));
+    }
+    for line in log {
+        lines.push(format!("log: {line}"));
+    }
+    lines
+}
+
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
@@ -190,9 +231,11 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
-    c.capture_once()?;
+    // What the first capture did (#793): a refused Private-mode frame
+    // used to exit 0 silently. Reported at exit via `exit_lines` below.
+    let sent_frame = c.capture_once()?;
     let outcome = match &a.text {
-        None => Ok(()), // a connection check
+        None => Ok(()), // a connection check (exit_lines says so)
         Some(text) => {
             c.send_text(text)?;
             let start = Instant::now();
@@ -202,22 +245,21 @@ pub fn run_with_output(
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
-    for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
-    }
-    for s in &c.said {
-        output(format!("say: {s}"));
-    }
-    if c.stopped() {
-        output("stopped: Esc pressed twice".into());
-    }
-    if !released.is_empty() {
-        output(format!("released: {}", released.join(", ")));
+    let results: Vec<(String, bool, Option<String>)> = c
+        .results
+        .iter()
+        .map(|r| (r.cmd_id.clone(), r.ok, r.error.clone()))
+        .collect();
+    for line in exit_lines(
+        sent_frame,
+        a.text.is_none(),
+        &c.log,
+        &results,
+        &c.said,
+        c.stopped(),
+        &released,
+    ) {
+        output(line);
     }
     outcome
 }
@@ -333,5 +375,49 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+}
+
+#[cfg(test)]
+mod exit_line_tests {
+    use super::exit_lines;
+
+    #[test]
+    fn refused_first_capture_is_spoken_with_its_reason() {
+        // #793: Private mode, no target window: capture_once logs
+        // "no frame: NoTargetWindow" and sends nothing. Exit must say so.
+        let lines = exit_lines(false, false, &["no frame: NoTargetWindow".into()], &[], &[], false, &[]);
+        assert_eq!(lines[0], "no frame sent: no frame: NoTargetWindow");
+        assert!(lines.iter().any(|l| l == "log: no frame: NoTargetWindow"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("connection check")), "{lines:?}");
+    }
+
+    #[test]
+    fn bare_run_says_it_was_only_a_connection_check() {
+        let lines = exit_lines(true, true, &[], &[], &[], false, &[]);
+        assert_eq!(lines[0], "first frame sent");
+        assert!(lines.iter().any(|l| l.contains("connection check only")), "{lines:?}");
+    }
+
+    #[test]
+    fn sent_frame_with_results_keeps_the_old_lines() {
+        let lines = exit_lines(
+            true,
+            false,
+            &[],
+            &[
+                ("c1".into(), true, None),
+                ("c2".into(), false, Some("stale_target".into())),
+            ],
+            &["hello".into()],
+            true,
+            &["shift".into()],
+        );
+        assert_eq!(lines[0], "first frame sent");
+        assert!(lines.iter().any(|l| l == "c1 ok=true "), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "c2 ok=false stale_target"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "say: hello"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "stopped: Esc pressed twice"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "released: shift"), "{lines:?}");
     }
 }
