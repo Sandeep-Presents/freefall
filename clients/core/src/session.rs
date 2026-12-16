@@ -62,8 +62,8 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    /// Only full tables, newest last. An unchanged update reuses the last ID.
+    tables: VecDeque<AxElements>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -98,7 +98,6 @@ impl<T: Transport> Client<T> {
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
-            last_table: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -193,7 +192,10 @@ impl<T: Transport> Client<T> {
         self.b.capture.refresh();
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
-        let windows = self.b.capture.windows();
+        let windows = match self.cfg.scope {
+            CaptureScope::FullScreen { .. } => Vec::new(),
+            CaptureScope::Private { .. } => self.b.capture.windows(),
+        };
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
@@ -247,14 +249,16 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+        let truncated = truncated.then_some(true);
+        if let Some(last) = self.tables.back()
+            && last.frame == size
+            && last.truncated == truncated
+            && last.elements.as_ref() == Some(&elements)
         {
-            let table = table.clone();
             return self.send(
                 ev::AX_ELEMENTS,
                 &AxElements {
-                    table,
+                    table: last.table.clone(),
                     frame_seq: seq,
                     frame: size,
                     elements: None,
@@ -264,23 +268,20 @@ impl<T: Transport> Client<T> {
             );
         }
         self.table_serial += 1;
-        let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        let table = AxElements {
+            table: format!("t{}", self.table_serial),
+            frame_seq: seq,
+            frame: size,
+            elements: Some(elements),
+            truncated,
+            unchanged: None,
+        };
+        self.send(ev::AX_ELEMENTS, &table)?;
+        self.tables.push_back(table);
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
-        self.send(
-            ev::AX_ELEMENTS,
-            &AxElements {
-                table,
-                frame_seq: seq,
-                frame: size,
-                elements: Some(elements),
-                truncated: truncated.then_some(true),
-                unchanged: None,
-            },
-        )
+        Ok(())
     }
 
     /// Receive and handle at most one message, and carry on after a `wait`
@@ -538,8 +539,13 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let el = self
+            .tables
+            .iter()
+            .find(|t| t.table == r.table)
+            .and_then(|t| t.elements.as_ref())
+            .and_then(|elements| elements.iter().find(|e| e.n == Some(n)))
+            .ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
