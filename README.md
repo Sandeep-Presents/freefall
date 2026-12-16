@@ -344,6 +344,24 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
+### Early voice scroll (CLI, opt in)
+
+Try `freefall run --voice --stt parakeet:v3 --decider local --early-scroll`
+in dry-run after installing the local speech model. Two consecutive partials
+must agree on one default scroll at the pointer (screen center if unavailable).
+Say “scroll down”, “scroll up”, “прокрути вниз” or “листай вверх”. The same
+direction can be worded differently. The local rule accepts these commands
+directly. A configured decision service must approve both addressing and
+completeness for an early start. The scroll goes through the usual safety
+gate and executor without a planner request. All other tasks wait for the
+final transcript and still use the configured planner, which may be remote.
+
+This flag requires local STT and checks partials every 250 ms by default.
+Repeated decoding costs CPU. Only enable live input if an occasional wrong
+scroll is acceptable: a correction can stop a pending scroll, but cannot undo
+one already posted. A longer request beginning with a stable scroll may
+end after that single action. Leave the flag off for multi-step requests.
+
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.

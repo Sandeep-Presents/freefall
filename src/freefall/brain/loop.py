@@ -2115,6 +2115,34 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    async def run_scroll(self, task: str, intent) -> RunResult:
+        """One voice scroll through the regular gate and executor, without a planner turn."""
+        from ..instant import plan
+
+        self.task = task
+        with self.acting():
+            frame = self.ring.newest() or await self.ring.wait_first()
+            if frame is None:
+                return RunResult("error", error="no frame for voice scroll")
+            if self._stopping():
+                return RunResult("stopped", error="voice scroll interrupted")
+            (line,) = plan(intent, frame.width, frame.height, self._cursor_px(frame))
+            cmd = parse_line(line, width=frame.width, height=frame.height)
+            if not isinstance(cmd, Command) or cmd.verb != "scroll":
+                return RunResult("error", error="invalid voice scroll")
+            now = self.clock.now()
+            timing = ActionTiming(1, 1, line, frame.t, now, now, now, now)
+            await self._dispatch(cmd, timing, frame)
+            error = timing.extra.get("error")
+            if (
+                error
+                or timing.extra.get("skipped")
+                or timing.extra.get("verdict") == "deny"
+                or timing.dispatched_t is None
+            ):
+                return RunResult("stopped", error=error or "scroll blocked", timings=self.timings)
+            return RunResult("done", commands=1, timings=self.timings)
+
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.

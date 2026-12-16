@@ -16,7 +16,9 @@ import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Awaitable, Callable
 
+from .. import instant
 from ..decide import base as dq
+from ..decide.local import LocalDecider
 from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
@@ -32,6 +34,33 @@ INTENT_COMPLETE = dq.Question(
         "assistant could start acting now without waiting for the rest?"
     ),
 )
+
+
+def voice_scroll(text: str) -> instant.Intent | None:
+    """Only one default-size scroll. Never build command lines from speech."""
+    words = text.casefold().rstrip(".!")
+    if words in ("scroll down", "прокрути вниз", "прокрутим вниз", "листай вниз"):
+        return instant.Intent("scroll", dy=instant.DEFAULT_NOTCHES * instant.NOTCH_PX)
+    if words in ("scroll up", "прокрути вверх", "прокрутим вверх", "листай вверх"):
+        return instant.Intent("scroll", dy=-instant.DEFAULT_NOTCHES * instant.NOTCH_PX)
+    return None
+
+
+@dataclass
+class _PartialDecision:
+    previous: instant.Intent | None = None
+    judged: str | None = None
+
+    def should_ask(self, text: str, early_scroll: bool, min_words: int) -> bool:
+        if text == self.judged:
+            return False
+        self.judged = None
+        if not early_scroll:
+            return len(text.split()) >= min_words
+        candidate = voice_scroll(text)
+        stable = candidate is not None and candidate == self.previous
+        self.previous = candidate
+        return stable
 
 
 @dataclass
@@ -88,10 +117,16 @@ class VoicePipeline:
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
+    # Only a stable, bounded scroll may fire before the final in this mode.
+    early_scroll: bool = False
+
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
         same call and return the smaller of the two probabilities, so we only
         act early once the request itself is already clear."""
+        # Exact imperatives are a complete local decision only in this opt-in mode.
+        if self.early_scroll and type(self.decider) is LocalDecider and voice_scroll(text):
+            return 1.0, 0.0
         if self.decider is None:
             return 1.0, 0.0
         questions = [dq.addressed_to_agent()]
@@ -101,8 +136,15 @@ class VoicePipeline:
         try:
             async with asyncio.timeout(5.0):
                 answers = await self.decider.decide(questions, text=text)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            # A missing completeness vote must not turn a single high score into permission.
+            expected = {q.name for q in questions}
+            probs = [a.probability for a in answers if a.kind == "predicate"]
+            valid = (
+                len(answers) == len(probs) == len(expected)
+                and {a.name for a in answers} == expected
+                and all(type(p) in (float, int) and 0 <= p <= 1 for p in probs)
+            )
+            return (min(probs) if valid else None), (time.perf_counter() - t0) * 1000
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 
@@ -117,6 +159,7 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        decision = _PartialDecision()
         self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
@@ -130,15 +173,18 @@ class VoicePipeline:
             try:
                 text = clean_transcript(await self.stt.transcribe(pcm, rate))
             except Exception:
+                decision.previous = decision.judged = None
                 return
             if not accept_partials:
                 return
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            if self._fired or len(text.split()) < self.min_words_for_intent:
+            if self._fired or not decision.should_ask(text, self.early_scroll, self.min_words_for_intent):
                 return
             p, dms = await self._addressed(text, partial=True)
+            if p is not None:
+                decision.judged = text
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
@@ -149,6 +195,7 @@ class VoicePipeline:
             nonlocal pending, accept_partials, early
             # A recognizer or decider may still return a result when cancelled.
             accept_partials = False
+            decision.previous = decision.judged = None
             # Stop unpublished partials. An intent callback that already
             # started may need the final transcript before it can return.
             if pending is not None and not pending_fired:
@@ -169,6 +216,7 @@ class VoicePipeline:
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials
+                    and not self._fired
                     and (pending is None or pending.done())
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
