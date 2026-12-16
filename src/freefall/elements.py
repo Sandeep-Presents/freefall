@@ -242,3 +242,69 @@ class ElementStore:
             except TimeoutError:
                 break
         return self.for_frame(width, height)
+
+
+def merge_page_table(base: ElementTable | None, page: ElementTable) -> ElementTable:
+    """Base AX rows first (existing numbers kept), then page rows renumbered.
+
+    Page rows carry `source: "page"`; the brain acts on them through the
+    browser lane, AX rows through the client. Numbering must not collide:
+    page rows continue after the highest base number. The merged table
+    keeps the base table id (the client re-reads AX rows by it; page rows
+    are answered by the brain, never the client)."""
+    if base is None:
+        return page
+    out = dict(base.elements)
+    n = max(out, default=0) + 1
+    for el in page.elements.values():
+        out[n] = el
+        n += 1
+        if len(out) >= MAX_ELEMENTS:
+            break
+    return ElementTable(
+        base.table,
+        max(base.frame_seq, page.frame_seq),
+        base.width,
+        base.height,
+        out,
+        truncated=base.truncated or page.truncated or len(out) >= MAX_ELEMENTS,
+        t=max(base.t, page.t),
+    )
+
+
+def map_page_rows(rows: list[dict], viewport: str, frame_w: int, frame_h: int) -> list[dict]:
+    """Page CSS-px boxes -> frame-pixel boxes inside `viewport` (x0,y0,x1,y1).
+
+    The viewport box is the browser viewport's rect in the frame, verified
+    by the user in config. Without a valid box (or a degenerate frame) no
+    rows are returned: the lane must not guess where a click would land.
+    Rows whose centre falls outside the frame are dropped, like AX rows."""
+    try:
+        x0, y0, x1, y1 = (int(v) for v in (viewport or "").split(","))
+    except ValueError:
+        return []
+    vw, vh = x1 - x0, y1 - y0
+    if vw <= 0 or vh <= 0 or frame_w <= 0 or frame_h <= 0:
+        return []
+    # Rows carry the page's CSS viewport size (`css_w`/`css_h` from the
+    # listing script) when known: scale CSS px to frame px by
+    # frame/css, then translate by the verified viewport box. Without a
+    # CSS size the scale is 1 (CSS px already are frame px).
+    out = []
+    for row in rows:
+        try:
+            css_w = float(row.get("css_w") or 0) or None
+            sx = (frame_w / css_w) if css_w else 1.0
+            sy = (frame_h / float(row.get("css_h") or 0)) if row.get("css_h") else sx
+            x = x0 + int(round(float(row["x"]) * sx))
+            y = y0 + int(round(float(row["y"]) * sy))
+            w = max(1, int(round(float(row["w"]) * sx)))
+            h = max(1, int(round(float(row["h"]) * sy)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= x + w // 2 < frame_w and 0 <= y + h // 2 < frame_h):
+            continue
+        mapped = dict(row)
+        mapped.update(x=x, y=y, w=w, h=h)
+        out.append(mapped)
+    return out

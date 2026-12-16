@@ -32,9 +32,14 @@ PAGE = {
 
 
 class FakeWS:
-    def __init__(self, payload):
+    """Answers each CDP request by id, like a real browser: Runtime.evaluate
+    gets `value`, everything else gets an empty result."""
+
+    def __init__(self, payload=None, *, settle=None):
         self.payload = payload
+        self.settle = settle if settle is not None else {"ready": "complete", "pending": 0}
         self.sent = []
+        self._pending_id = None
 
     async def __aenter__(self):
         return self
@@ -44,9 +49,24 @@ class FakeWS:
 
     async def send(self, message):
         self.sent.append(message)
+        self._pending_id = json.loads(message).get("id")
 
     async def recv(self):
-        return json.dumps(self.payload)
+        request = json.loads(self.sent[-1]) if self.sent else {}
+        if request.get("method") == "Runtime.evaluate":
+            expression = request.get("params", {}).get("expression", "")
+            if self.payload is not None and "elements" in expression:
+                return json.dumps({"id": self._pending_id, "result": {"result": {"value": self.payload}}})
+            if "pending" in expression:  # the settle probe
+                return json.dumps({"id": self._pending_id, "result": {"result": {"value": self.settle}}})
+            return json.dumps({"id": self._pending_id, "result": {"result": {"value": None}}})
+        return json.dumps({"id": self._pending_id, "result": {}})
+
+    def methods(self):
+        return [json.loads(m).get("method") for m in self.sent]
+
+    def calls(self, method):
+        return [json.loads(m) for m in self.sent if json.loads(m).get("method") == method]
 
 
 def fake_client(targets, page=PAGE):
@@ -54,7 +74,7 @@ def fake_client(targets, page=PAGE):
         assert url == "http://127.0.0.1:9222/json/list"
         return targets
 
-    ws = FakeWS({"id": 1, "result": {"result": {"value": page}}})
+    ws = FakeWS(page)
 
     def ws_connect(url, **kwargs):
         assert url == "ws://127.0.0.1:9222/devtools/page/ABC"
@@ -151,8 +171,115 @@ def test_non_loopback_browser_url_is_refused():
 def test_unreadable_browser_reply_is_an_error():
     async def run():
         client, ws = fake_client([{"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/ABC"}])
-        ws.payload = {"id": 1, "result": {"result": {}}}
+        ws.payload = {"unexpected": True}
         with pytest.raises(BrowserLaneError, match="unreadable"):
             await client.page_elements()
 
     asyncio.run(run())
+
+
+TARGETS = [{"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/ABC"}]
+BUTTON_ROW = {
+    "role": "button",
+    "name": "Add to cart",
+    "value": "",
+    "disabled": False,
+    "x": 10,
+    "y": 20,
+    "w": 120,
+    "h": 32,
+}
+TEXT_ROW = {"role": "textbox", "name": "Email", "value": "", "disabled": False, "x": 10, "y": 60, "w": 200, "h": 28}
+
+
+def test_press_clicks_the_row_centre_then_settles():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        out = await client.act("press", BUTTON_ROW)
+        assert out == {"settled": True}
+        mouse = [c["params"] for c in ws.calls("Input.dispatchMouseEvent")]
+        assert [m["type"] for m in mouse] == ["mouseMoved", "mousePressed", "mouseReleased"]
+        assert all((m["x"], m["y"]) == (70, 36) for m in mouse)  # centre of the box
+        assert ws.methods()[0] == "Runtime.enable"
+
+    asyncio.run(run())
+
+
+def test_type_focuses_then_inserts_text():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        out = await client.act("type", TEXT_ROW, text="hello@example.com")
+        assert out["settled"] is True
+        inserted = ws.calls("Input.insertText")
+        assert len(inserted) == 1 and inserted[0]["params"]["text"] == "hello@example.com"
+        mouse = [c["params"]["type"] for c in ws.calls("Input.dispatchMouseEvent")]
+        assert mouse == ["mouseMoved", "mousePressed", "mouseReleased"]
+
+    asyncio.run(run())
+
+
+def test_focus_only_clicks_without_typing():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        await client.act("focus", TEXT_ROW)
+        assert not ws.calls("Input.insertText")
+
+    asyncio.run(run())
+
+
+def test_disabled_press_is_refused_before_connecting():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        with pytest.raises(BrowserLaneError, match="disabled"):
+            await client.act("press", dict(BUTTON_ROW, disabled=True))
+        assert ws.sent == []
+
+    asyncio.run(run())
+
+
+def test_stop_between_events_sends_nothing_further():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        with pytest.raises(BrowserLaneError, match="stopped"):
+            await client.act("press", BUTTON_ROW, should_stop=lambda: True)
+        mouse = [c["params"]["type"] for c in ws.calls("Input.dispatchMouseEvent")]
+        assert mouse == ["mouseMoved"]  # moved, then stopped before pressing
+
+    asyncio.run(run())
+
+
+def test_unsettled_page_times_out_instead_of_hanging():
+    async def run():
+        client, ws = fake_client(TARGETS)
+        ws.settle = {"ready": "loading", "pending": 3}
+        out = await client.act("press", BUTTON_ROW)
+        assert out == {"settled": False}
+
+    asyncio.run(run())
+
+
+def test_map_page_rows_needs_a_verified_viewport():
+    from freefall.elements import map_page_rows
+
+    rows = [{"x": 10, "y": 20, "w": 120, "h": 32, "css_w": 1280, "css_h": 800}]
+    assert map_page_rows(rows, "", 1280, 800) == []  # no box: guess nothing
+    assert map_page_rows(rows, "garbage", 1280, 800) == []
+    mapped = map_page_rows(rows, "100,50,1380,850", 1280, 800)
+    assert mapped[0]["x"] == 110 and mapped[0]["y"] == 70
+
+
+def test_merge_keeps_ax_numbers_and_appends_page_rows():
+    from freefall.elements import ElementTable, merge_page_table
+
+    base = ElementTable("ax1", 3, 1280, 800, {1: {"role": "AXButton", "x": 0, "y": 0, "w": 10, "h": 10, "title": "AX"}})
+    page = ElementTable(
+        "page",
+        3,
+        1280,
+        800,
+        {1: {"role": "AXButton", "x": 5, "y": 5, "w": 10, "h": 10, "source": "page", "title": "Page"}},
+    )
+    merged = merge_page_table(base, page)
+    assert merged.table == "ax1"
+    assert merged.get(1)["title"] == "AX" and merged.get(2)["source"] == "page"
+    assert merge_page_table(None, page) is page

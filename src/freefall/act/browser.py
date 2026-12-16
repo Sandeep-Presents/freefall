@@ -1,4 +1,4 @@
-"""Browser lane (#135), slice 1: list a web page's elements over DevTools.
+"""Browser lane (#135): list a web page's elements over DevTools, then act.
 
 Opt-in only. The user starts a Chromium-based browser themselves with remote
 debugging on (`--remote-debugging-port=<port>`) and a profile made for
@@ -6,14 +6,17 @@ Freefall, then sets `browser_lane = "127.0.0.1:<port>"` (config or
 FREEFALL_BROWSER_LANE). Freefall never launches or attaches to a browser on
 its own, and with the lane off (the default) nothing connects anywhere.
 
-This slice only *reads*: it asks the active tab for its visible interactive
-elements (role, name, value, box) and returns them as an `ElementTable` with
-`source: "page"`, in page coordinates the caller maps onto the frame.
-Password inputs are excluded in the page script itself — their values are
-never read, and the rows never reach a model. Acting on page rows
-(`press #N` / `type #N` through CDP input events, plus the settle wait) is
-the next slice; until then the brain must not merge these rows into a
-planner table it cannot act on.
+It asks the active tab for its visible interactive elements (role, name,
+value, box) and returns them as an `ElementTable` with `source: "page"`, in
+page coordinates the caller maps onto the frame. Password inputs are
+excluded in the page script itself — their values are never read, and the
+rows never reach a model. `press #N` / `focus #N` on a page row clicks or
+focuses it through CDP input events at its centre, `type #N "text"` sets it
+through the keyboard; after each action the lane waits for the page to
+settle (network idle + layout quiet, capped) before the next frame. Every
+line still goes through the safety gate first (see `server/dispatch.py`):
+checkout/pay/submit ask exactly like on-screen clicks, Dry-run only plans,
+and Esc twice cancels pending page actions.
 
 Loopback only: a non-loopback host is refused before any connection, using
 the same check as config URLs (`config._is_loopback`), so a name that merely
@@ -24,8 +27,10 @@ the lane stays off unless the user turns it on for a profile they created.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -96,11 +101,24 @@ _PAGE_SCRIPT = """
     });
     if (out.length >= 300) break;
   }
-  return {url: location.href, title: document.title, elements: out};
+  return {url: location.href, title: document.title, css_w: window.innerWidth, css_h: window.innerHeight, elements: out};
 })()
 """
 
 MAX_PAGE_ELEMENTS = 300
+# After a page action the lane waits for network + layout to settle before
+# the next frame: poll briefly, cap total (a page that never settles must
+# not stall the task; the next screenshot shows whatever is there).
+SETTLE_TIMEOUT_S = 2.0
+SETTLE_POLL_S = 0.05
+_SETTLE_SCRIPT = """
+(() => {
+  const pending = performance.getEntriesByType('resource')
+    .filter((e) => e.duration === 0 || performance.now() - e.startTime < e.duration).length;
+  const ready = document.readyState;
+  return {ready, pending};
+})()
+"""
 
 
 class BrowserLaneError(ValueError):
@@ -231,34 +249,14 @@ class DevToolsClient:
     async def page_elements(self) -> PageElements:
         """Visible interactive elements of the active tab (passwords excluded
         in the page script; see `_PAGE_SCRIPT`)."""
-        target = await self.active_target()
-        url = str(target["webSocketDebuggerUrl"])
-        # The browser hands back its own loopback URL; refuse anything else
-        # before connecting, exactly like a configured host.
-        host = url.split("://", 1)[-1].split("/", 1)[0].split(":")[0].strip("[]")
-        if not _is_loopback(host):
-            raise BrowserLaneError("browser returned a non-loopback DevTools URL; refusing to connect")
+        url = await self._session()
         try:
             async with self._ws_connect(url, open_timeout=self.timeout, close_timeout=2) as ws:
-                await ws.send(
-                    json.dumps(
-                        {
-                            "id": 1,
-                            "method": "Runtime.evaluate",
-                            "params": {"expression": _PAGE_SCRIPT, "returnByValue": True},
-                        }
-                    )
-                )
-                raw = await ws.recv()
+                result = await self._evaluate(ws, _PAGE_SCRIPT)
         except BrowserLaneError:
             raise
         except Exception as exc:
             raise BrowserLaneError(f"DevTools connection failed: {exc}") from exc
-        try:
-            message = json.loads(raw)
-            result = message["result"]["result"]["value"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise BrowserLaneError("browser returned an unreadable page listing") from exc
         if not isinstance(result, dict) or not isinstance(result.get("elements"), list):
             raise BrowserLaneError("browser returned an unreadable page listing")
         rows = []
@@ -273,6 +271,8 @@ class DevToolsClient:
                 continue
             rows.append(
                 {
+                    "css_w": result.get("css_w"),
+                    "css_h": result.get("css_h"),
                     "role": str(row.get("role") or ""),
                     "name": str(row.get("name") or ""),
                     "value": str(row.get("value") or ""),
@@ -288,6 +288,121 @@ class DevToolsClient:
             title=str(result.get("title") or ""),
             rows=rows[:MAX_PAGE_ELEMENTS],
         )
+
+    # ------------------------------------------------------------ acting
+    async def _session(self):
+        """(ws, url) for the active tab, loopback-checked. Caller closes."""
+        target = await self.active_target()
+        url = str(target["webSocketDebuggerUrl"])
+        host = url.split("://", 1)[-1].split("/", 1)[0].split(":")[0].strip("[]")
+        if not _is_loopback(host):
+            raise BrowserLaneError("browser returned a non-loopback DevTools URL; refusing to connect")
+        return url
+
+    async def _call(self, ws, method: str, params: dict | None = None) -> dict:
+        self._next_id = getattr(self, "_next_id", 1) + 1
+        call_id = self._next_id
+        await ws.send(json.dumps({"id": call_id, "method": method, "params": params or {}}))
+        while True:
+            raw = await ws.recv()
+            try:
+                message = json.loads(raw)
+            except (ValueError, TypeError) as exc:
+                raise BrowserLaneError("browser returned an unreadable reply") from exc
+            if not isinstance(message, dict):
+                continue
+            if message.get("id") != call_id:
+                continue  # an event or another reply: keep waiting for ours
+            if "error" in message:
+                raise BrowserLaneError(f"browser refused {method}: {message['error']}")
+            result = message.get("result")
+            return result if isinstance(result, dict) else {}
+
+    async def _evaluate(self, ws, expression: str) -> Any:
+        result = await self._call(ws, "Runtime.evaluate", {"expression": expression, "returnByValue": True})
+        inner = result.get("result") if isinstance(result, dict) else None
+        if isinstance(inner, dict) and "value" in inner:
+            return inner["value"]
+        return None
+
+    async def wait_settled(self, ws, timeout: float = SETTLE_TIMEOUT_S) -> bool:
+        """Poll until the page reports no pending resources (cap: timeout).
+
+        True when settled, False on timeout (the next frame still shows the
+        page; a never-settling page must not stall the task)."""
+        end = time.monotonic() + timeout
+        while True:
+            state = await self._evaluate(ws, _SETTLE_SCRIPT)
+            if (
+                isinstance(state, dict)
+                and state.get("ready") in ("complete", "interactive")
+                and not state.get("pending")
+            ):
+                return True
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(SETTLE_POLL_S)
+
+    async def act(
+        self,
+        action: str,
+        row: dict,
+        *,
+        text: str | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> dict:
+        """One gated page action at a row's centre, then settle.
+
+        action: "press" (click), "focus", or "type" (with `text`). Returns
+        {"settled": bool}. Raises BrowserLaneError on any browser refusal;
+        the caller maps that to a command error the planner can read.
+        `should_stop` (Esc twice / kill switch) is checked between input
+        events: a stopped action sends nothing further."""
+        if action not in ("press", "focus", "type"):
+            raise BrowserLaneError(f"unknown page action {action!r}")
+        if row.get("disabled") is True and action == "press":
+            raise BrowserLaneError("that page element is disabled")
+        x = int(row["x"]) + int(row["w"]) // 2
+        y = int(row["y"]) + int(row["h"]) // 2
+        url = await self._session()
+        try:
+            async with self._ws_connect(url, open_timeout=self.timeout, close_timeout=2) as ws:
+                await self._call(ws, "Runtime.enable")
+                await self._call(ws, "Page.enable")
+                await self._call(ws, "Input.enable")
+                if action == "type":
+                    # Click to focus, then keyboard input (insertText handles
+                    # any text without per-key events); passwords never
+                    # appear as rows, so this cannot type into one by id.
+                    await self._mouse(ws, "mouseMoved", x, y)
+                    await self._mouse(ws, "mousePressed", x, y)
+                    await self._mouse(ws, "mouseReleased", x, y)
+                    if should_stop is not None and should_stop():
+                        raise BrowserLaneError("stopped")
+                    await self._call(ws, "Input.insertText", {"text": text or ""})
+                elif action == "focus":
+                    await self._mouse(ws, "mouseMoved", x, y)
+                    await self._mouse(ws, "mousePressed", x, y)
+                    await self._mouse(ws, "mouseReleased", x, y)
+                else:  # press: a full click (down + up, like a user click)
+                    await self._mouse(ws, "mouseMoved", x, y)
+                    if should_stop is not None and should_stop():
+                        raise BrowserLaneError("stopped")
+                    await self._mouse(ws, "mousePressed", x, y)
+                    await self._mouse(ws, "mouseReleased", x, y)
+                settled = await self.wait_settled(ws)
+                return {"settled": settled}
+        except BrowserLaneError:
+            raise
+        except Exception as exc:
+            raise BrowserLaneError(f"DevTools connection failed: {exc}") from exc
+
+    async def _mouse(self, ws, kind: str, x: int, y: int) -> None:
+        button = "none" if kind == "mouseMoved" else "left"
+        params: dict[str, Any] = {"type": kind, "x": x, "y": y, "button": button, "clickCount": 1}
+        if kind != "mouseMoved":
+            params["buttons"] = 1 if kind == "mousePressed" else 0
+        await self._call(ws, "Input.dispatchMouseEvent", params)
 
 
 def get_client(spec: str, cfg: Any = None) -> DevToolsClient | None:
