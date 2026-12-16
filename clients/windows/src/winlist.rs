@@ -160,20 +160,30 @@ pub fn exe_matches(image_path: &str, name: &str) -> bool {
     !want.is_empty() && stem.eq_ignore_ascii_case(want)
 }
 
-/// Pick the app instance for `--private NAME`: the process of the topmost
-/// visible window whose executable matches. `image` answers the image path
-/// of a pid (QueryFullProcessImageNameW).
+/// Pick the app instance for `--private`: `NAME` takes the process of the
+/// topmost visible window whose executable matches; `pid:N` names one
+/// process directly, for two instances of one app or an executable the name
+/// does not match (as on Linux). `image` answers the image path of a pid
+/// (QueryFullProcessImageNameW); the pid path never needs it.
 pub fn find_target(
     windows: &[(isize, WindowInfo)],
-    name: &str,
+    spec: &str,
     image: &dyn Fn(u32) -> Option<String>,
 ) -> Result<TargetBinding, String> {
+    if let Some(pid) = spec.strip_prefix("pid:") {
+        let pid: u32 = pid.parse().map_err(|_| "pid:N needs a number")?;
+        return windows
+            .iter()
+            .find(|(_, w)| w.on_screen && w.owner.pid == pid)
+            .map(|(_, w)| w.owner)
+            .ok_or_else(|| format!("no visible window of process {pid}; start it first"));
+    }
     windows
         .iter()
         .filter(|(_, w)| w.on_screen)
-        .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, name)))
+        .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, spec)))
         .map(|(_, w)| w.owner)
-        .ok_or_else(|| format!("no visible window of an app named {name:?}; start it first"))
+        .ok_or_else(|| format!("no visible window of an app named {spec:?}; start it first"))
 }
 
 #[cfg(test)]
@@ -357,6 +367,36 @@ mod tests {
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
+    }
+
+    #[test]
+    fn finds_one_process_by_pid_when_a_name_cannot_pick_it() {
+        let first = TargetBinding { pid: 1, start_time: 5 };
+        let second = TargetBinding { pid: 2, start_time: 6 };
+        let w = |owner, on_screen| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        // Two instances of one app: one executable, two processes, in
+        // z-order (topmost first), plus an off-screen window of the first.
+        let list = vec![(1, w(first, true)), (2, w(second, true)), (3, w(first, false))];
+        let image = |_pid: u32| Some(r"C:\a\same.exe".to_string());
+        // The name can only take the topmost instance; pid:N takes that process.
+        assert_eq!(find_target(&list, "same", &image).unwrap(), first);
+        assert_eq!(find_target(&list, "pid:2", &image).unwrap(), second);
+        assert_eq!(find_target(&list, "pid:1", &image).unwrap(), first);
+        // The pid's window must be on screen, like the name path's.
+        let hidden = TargetBinding { pid: 3, start_time: 7 };
+        let only_hidden = vec![(1, w(hidden, false))];
+        assert_eq!(
+            find_target(&only_hidden, "pid:3", &image).unwrap_err(),
+            "no visible window of process 3; start it first"
+        );
+        assert!(find_target(&list, "pid:99", &image).is_err());
+        // `pid:` needs a number; anything else is still a name.
+        assert_eq!(find_target(&list, "pid:x", &image).unwrap_err(), "pid:N needs a number");
+        assert!(find_target(&list, "pid:", &image).is_err());
     }
 }
 
