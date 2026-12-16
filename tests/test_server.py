@@ -117,22 +117,41 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
-def test_nack_stops_pending_and_requires_fresh_frame():
+def test_nack_stops_pending_and_requires_fresh_frame(monkeypatch):
     async def run():
         async with client() as (ws, s):
             await send(ws, "input.text.append", text="test")
             await until(ws, "computer.commands")
+            # Simulate a coarse clock: the old frame, the stop and the new
+            # frame all have the same timestamp.
+            tick = s.ring.newest().t
+            monkeypatch.setattr(s.clock, "now", lambda: tick)
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
             await until(ws, "computer.label.updated", label="Paused")
             await until(ws, "task.updated", state="stopped")
             assert not s.pending and s.job.done()
             await send(ws, "input.text.append", text="retry")
             await until(ws, "computer.label.updated", label="Thinking")
-            # The ring stamps frames with SessionClock.now(), which on Windows
-            # only ticks every ~15.6 ms: wait one tick so this frame is newer.
-            await asyncio.sleep(0.02)
             await ws.send(frame(18))
             assert (await until(ws, "computer.commands"))["cmds"][0]["seq"] == 18
+
+    asyncio.run(run())
+
+
+def test_fresh_keeps_the_pre_stop_frame_out_and_accepts_a_same_tick_heartbeat(monkeypatch):
+    async def run():
+        s = Session(Config())
+        monkeypatch.setattr(s.clock, "now", lambda: 1.0)
+        try:
+            s.media(frame(17))
+            await s.stop(notify=False)
+            waiting = asyncio.create_task(s.fresh())
+            await asyncio.sleep(0)  # let fresh inspect the old frame
+            assert not waiting.done()
+            s.media(frame(18))  # same pixels, same time, later sequence
+            await asyncio.wait_for(waiting, 1)
+        finally:
+            await s.close()
 
     asyncio.run(run())
 
