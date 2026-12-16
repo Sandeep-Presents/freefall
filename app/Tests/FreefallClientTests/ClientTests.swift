@@ -927,4 +927,289 @@ import Testing
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }
+
+    // MARK: Background type verification and re-focus fallback
+
+    @Test func backgroundTypeFallbackVerifiesTheFieldReceivedTheText() {
+        final class TypingPoster: EventPoster {
+            var value: String?
+            var targets: [PostTarget] = []
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                targets.append(target)
+                if e.kind == .unicode, let t = e.text { value = (value ?? "") + t }
+            }
+        }
+        let poster = TypingPoster()
+        poster.value = "Draft: "
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.03 }
+        ex.axTypeSleep = { _ in }
+        let field = Executor.AXTextField(
+            readValue: { poster.value },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let planned = [OSEvent(.unicode, text: "Hi")]
+        let cursor = CGPoint(x: 12, y: 34)
+        let out = ex.backgroundTypeFallback("Hi", planned: planned, pid: 42, field: field, cursor: cursor)
+        #expect(out.ok && out.via == "pid-events")
+        #expect(out.postedAt != nil && out.planned == planned && out.cursor == cursor)
+        #expect(out.observed["pid"] == "42" && out.observed["value"] == "Draft: Hi")
+        #expect(poster.targets == [.process(42)] && poster.value == "Draft: Hi")
+    }
+
+    @Test func backgroundTypeFallbackFailsWhenValueIsUnchangedOrNoFieldExists() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.02 }
+        ex.axTypeSleep = { _ in }
+        var reads = 0
+        let field = Executor.AXTextField(
+            readValue: { reads += 1; return "Draft: " },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let planned = [OSEvent(.unicode, text: "Hi")]
+        let unchanged = ex.backgroundTypeFallback("Hi", planned: planned, pid: 42, field: field)
+        #expect(!unchanged.ok && unchanged.error == "type_not_delivered" && unchanged.via == "pid-events")
+        #expect(unchanged.postedAt != nil && unchanged.planned == planned)
+        #expect(unchanged.observed["pid"] == "42")
+        #expect(reads >= 2)  // read before posting and polled after
+        #expect(poster.log.count == 1 && poster.log[0].1 == .process(42))
+
+        let noField = ex.backgroundTypeFallback("Hi", planned: planned, pid: 42, field: nil)
+        #expect(!noField.ok && noField.error == "type_unverified" && noField.via == "pid-events")
+        #expect(poster.log.count == 2)
+    }
+
+    @Test func backgroundTypeFallbackTrustsSecureFieldWithoutReadingItsValue() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        var reads = 0
+        let secure = Executor.AXTextField(
+            isSecure: true,
+            readValue: { reads += 1; return "secret" },
+            isSettable: { _ in false },
+            set: { _, _ in false },
+            summary: { ["role": "AXTextField", "value": "secret"] }
+        )
+        let out = ex.backgroundTypeFallback("secret", planned: [OSEvent(.unicode, text: "secret")],
+                                            pid: 42, field: secure)
+        #expect(out.ok && out.via == "pid-events")
+        #expect(reads == 0)
+        #expect(out.observed["value"] == nil)
+        #expect(!out.observed.values.contains { $0.contains("secret") })
+    }
+
+    @Test func backgroundAXTypeRefocusesLastFocusedFieldAndRetriesOnce() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        var focused = false
+        var focusCalls = 0
+        var value = ""
+        var sets = 0
+        let field = Executor.AXTextField(
+            readValue: { value },
+            isSettable: { _ in focused },
+            set: { attr, text in
+                guard focused else { return false }
+                sets += 1
+                if attr == kAXSelectedTextAttribute { value += text }
+                return true
+            },
+            isFocused: { focused },
+            focus: { focusCalls += 1; focused = true; return true }
+        )
+        let out = ex.backgroundAXType("Hi", focusedField: nil, lastFocusedField: field, planned: [])
+        #expect(out?.ok == true && out?.via == "ax-insert")
+        #expect(focusCalls == 1 && sets == 1 && value == "Hi")
+
+        // A field that is already focused is not re-focused.
+        focusCalls = 0
+        value = ""
+        let again = ex.backgroundAXType("Yo", focusedField: field, lastFocusedField: nil, planned: [])
+        #expect(again?.ok == true)
+        #expect(focusCalls == 0 && value == "Yo")
+    }
+
+    @Test func backgroundTypeVerificationAcceptsPunctuationNormalizationAndAutocorrect() {
+        #expect(Executor.normalizeAXText("\u{2018}a\u{2019} \u{201C}b\u{201D} \u{2013}\u{2014}\u{2026}") == "'a' \"b\" --...")
+
+        final class UpdatePoster: EventPoster {
+            var value: String
+            let after: String
+            init(before: String, after: String) {
+                value = before
+                self.after = after
+            }
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                value = after
+            }
+        }
+        func delivered(_ text: String, before: String, after: String) -> ExecOutcome {
+            let poster = UpdatePoster(before: before, after: after)
+            let ex = Executor(mode: .background, poster: poster)
+            ex.isAccessibilityTrusted = { true }
+            ex.fallbackTypeTimeout = { _ in 0.01 }
+            ex.axTypeSleep = { _ in }
+            let field = Executor.AXTextField(
+                readValue: { poster.value },
+                isSettable: { _ in false },
+                set: { _, _ in false }
+            )
+            return ex.backgroundTypeFallback(text, planned: [OSEvent(.unicode, text: text)], pid: 42, field: field)
+        }
+
+        // Smart quote conversion.
+        let smart = delivered("don't", before: "Draft: ", after: "Draft: don\u{2019}t")
+        #expect(smart.ok && smart.error == nil)
+        #expect(smart.observed["value"] == "Draft: don\u{2019}t")
+
+        // macOS autocorrect (word and short word, into prefix and empty field).
+        #expect(delivered("teh cat", before: "Draft: ", after: "Draft: the cat").ok)
+        #expect(delivered("teh", before: "", after: "the").ok)
+
+        // Dashes and ellipsis normalize to the typed punctuation.
+        #expect(delivered("a--b", before: "Draft: ", after: "Draft: a\u{2014}b").ok)
+        #expect(delivered("a-b", before: "Draft: ", after: "Draft: a\u{2013}b").ok)
+        #expect(delivered("wait...", before: "Draft: ", after: "Draft: wait\u{2026}").ok)
+
+        // Near-equal-length replacement is accepted; unchanged text and unrelated
+        // tiny noise never pass, even for autocorrect-shaped text.
+        #expect(Executor.didAXInsert("teh", before: "teh", after: "the", requireCountIncrease: false))
+        #expect(!Executor.didAXInsert("teh", before: "teh", after: "teh", requireCountIncrease: false))
+        let unchanged = delivered("teh cat", before: "Draft: ", after: "Draft: ")
+        #expect(!unchanged.ok && unchanged.error == "type_not_delivered")
+        let emptyUnchanged = delivered("Hi", before: "", after: "")
+        #expect(!emptyUnchanged.ok && emptyUnchanged.error == "type_not_delivered")
+        let noise = delivered("hello world", before: "Draft: ", after: "Draft: X")
+        #expect(!noise.ok && noise.error == "type_not_delivered")
+    }
+
+    @Test func backgroundTypeVerificationScalesTimeoutWithTextLengthAndExitsOnFirstMatch() {
+        #expect(Executor.backgroundTypeTimeout(forLength: 0) == 0.5)
+        #expect(abs(Executor.backgroundTypeTimeout(forLength: 50) - 1.0) < 0.0001)
+        #expect(Executor.backgroundTypeTimeout(forLength: 500) == 3.0)
+        #expect(Executor.backgroundTypeTimeout(forLength: 10_000) == 3.0)
+
+        final class TypingPoster: EventPoster {
+            var value = ""
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                if e.kind == .unicode, let t = e.text { value += t }
+            }
+        }
+        let poster = TypingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        var requestedLengths: [Int] = []
+        ex.fallbackTypeTimeout = { lengths in
+            requestedLengths.append(lengths)
+            return 0.02
+        }
+        var reads = 0, sleeps = 0
+        ex.axTypeSleep = { _ in sleeps += 1 }
+        let field = Executor.AXTextField(
+            readValue: { reads += 1; return poster.value },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let out = ex.backgroundTypeFallback("Hi", planned: [OSEvent(.unicode, text: "Hi")], pid: 42, field: field)
+        #expect(out.ok && out.observed["value"] == "Hi")
+        #expect(requestedLengths == [2])
+        #expect(reads == 2)  // read before posting, then the first matching poll
+        #expect(sleeps == 0)  // stopped as soon as the text appeared
+
+        // Without a match, the override caps the polling window (0.02 s -> 2 sleeps, 3 polls).
+        var missReads = 0, missSleeps = 0
+        ex.axTypeSleep = { _ in missSleeps += 1 }
+        let stuck = Executor.AXTextField(
+            readValue: { missReads += 1; return "Draft: " },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let failed = ex.backgroundTypeFallback("Hi", planned: [OSEvent(.unicode, text: "Hi")], pid: 42, field: stuck)
+        #expect(!failed.ok && failed.error == "type_not_delivered")
+        #expect(missReads == 4 && missSleeps == 2)
+    }
+
+    @Test func backgroundTypeFallbackReportsUnverifiedWhenNothingCanBeRead() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.01 }
+        ex.axTypeSleep = { _ in }
+        let planned = [OSEvent(.unicode, text: "Hi")]
+
+        var nilReads = 0
+        let unreadable = Executor.AXTextField(
+            readValue: { nilReads += 1; return nil },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let nilOut = ex.backgroundTypeFallback("Hi", planned: planned, pid: 42, field: unreadable)
+        #expect(!nilOut.ok && nilOut.error == "type_unverified" && nilOut.via == "pid-events")
+        #expect(nilOut.observed["pid"] == "42")
+        #expect(nilReads == 1)
+        #expect(poster.log.count == 1 && poster.log[0].1 == .process(42))
+
+        let noField = ex.backgroundTypeFallback("Hi", planned: planned, pid: 42, field: nil)
+        #expect(!noField.ok && noField.error == "type_unverified" && noField.via == "pid-events")
+        #expect(noField.observed["pid"] == "42")
+        #expect(poster.log.count == 2)
+    }
+
+    @Test func backgroundTypeFallbackReportsUnverifiedWithoutAccessibilityPermission() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { false }
+        var reads = 0
+        let field = Executor.AXTextField(
+            readValue: { reads += 1; return "Draft: " },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let out = ex.backgroundTypeFallback("Hi", planned: [OSEvent(.unicode, text: "Hi")], pid: 42, field: field)
+        #expect(!out.ok && out.error == "type_unverified" && out.via == "pid-events")
+        #expect(out.observed["accessibility"] == "not_granted")
+        #expect(out.observed["pid"] == "42")
+        #expect(reads == 0)
+        #expect(poster.log.count == 1 && poster.log[0].1 == .process(42))
+    }
+
+    @Test func typedObservedValueIsCappedAt200Characters() {
+        let long = String(repeating: "a", count: 299)
+        #expect((long + "b").count == 300)
+
+        final class TypingPoster: EventPoster {
+            var value: String
+            init(_ value: String) { self.value = value }
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                if e.kind == .unicode, let t = e.text { value += t }
+            }
+        }
+        let poster = TypingPoster(long)
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.02 }
+        ex.axTypeSleep = { _ in }
+        let field = Executor.AXTextField(
+            readValue: { poster.value },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let out = ex.backgroundTypeFallback("b", planned: [OSEvent(.unicode, text: "b")], pid: 42, field: field)
+        #expect(out.ok)
+        #expect(out.observed["value"]?.count == 200)
+
+        var value = long
+        let axField = Executor.AXTextField(
+            readValue: { value },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, text in value = text; return true }
+        )
+        let axOut = ex.axType("b", field: axField, planned: [])
+        #expect(axOut?.ok == true && axOut?.via == "ax-value")
+        #expect(axOut?.observed["value"]?.count == 200)
+    }
 }

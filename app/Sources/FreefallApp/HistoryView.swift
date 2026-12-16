@@ -149,6 +149,10 @@ struct HistoryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
                 Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                if !s.ok, let error = s.error, !error.isEmpty {
+                    Text(error).font(T.caption).foregroundStyle(P.cutaway).lineLimit(1)
+                        .help(error)
+                }
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)

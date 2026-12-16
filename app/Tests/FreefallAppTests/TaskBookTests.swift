@@ -1,4 +1,5 @@
 import Foundation
+import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -54,6 +55,35 @@ private func step(_ id: String, _ line: String) -> Step {
     """
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
+    #expect(tasks[0].steps[0].error == nil)
+}
+
+@Test func stepErrorRoundTripsAndLegacyStepsDecodeWithoutIt() throws {
+    let failed = Step(id: "c1", line: "type \"Hi\"", text: "Typed \"Hi\"", status: .failed, ok: false,
+                      via: "pid-events", error: "type_not_delivered")
+    let data = try JSONEncoder().encode(failed)
+    let decoded = try JSONDecoder().decode(Step.self, from: data)
+    #expect(decoded == failed)
+    #expect(decoded.error == "type_not_delivered")
+
+    let legacy = """
+    {"id":"c2","line":"click 1 1","text":"Clicked","status":"done","ok":true,"via":"ax-press"}
+    """
+    let old = try JSONDecoder().decode(Step.self, from: Data(legacy.utf8))
+    #expect(old.error == nil && old.ok)
+}
+
+@Test func commandDoneKeepsTheFailureReason() {
+    let state = AppState()
+    state.tasks = []
+    state.brainSession = "s_test"
+    TaskBook.update(TaskUpdated(taskID: "1", state: "active", title: "Type"),
+                    session: "s_test", mode: "background", in: &state.tasks)
+    let command = WireCommand(cmdID: "c_1", line: "type \"Hi\"")
+    state.commandDone(command, ExecOutcome(ok: false, error: "type_not_delivered", via: "pid-events"))
+    let step = state.tasks.first?.steps.first
+    #expect(step?.status == .failed && step?.ok == false)
+    #expect(step?.error == "type_not_delivered")
 }
 
 @Test func taskHistoryRetainsOnlyNewestFinishedRunsWithoutDroppingPendingRuns() {
