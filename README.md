@@ -282,6 +282,8 @@ app/build/freefall-client doctor           # permissions, displays, keyboard lay
 app/build/freefall-client connect --brain ws://127.0.0.1:8765 --mode background --target-app FixtureApp
 ```
 
+**Shortcuts and Siri.** `make app` also registers two App Intents when `appintentsmetadataprocessor` is available (full Xcode): **Ask Freefall** (request text plus a mode, Dry-run by default) and **Stop Freefall**. Ask Freefall sends the request exactly like the popover, shows the answer in the popover, marks the History entry as a Shortcut and returns the final `say` (or done summary) to the Shortcut. Acting modes must be chosen explicitly in the Shortcut; confirmations still appear on the Mac, and Esc twice still stops everything. Stop uses the same stop path and releases held input. A Run routine action will follow once routines land (#138).
+
 Swift tests run offline (no capture, no microphone, no posted input; one test starts the brain from `.venv` on a free local port when it exists):
 
 ```bash

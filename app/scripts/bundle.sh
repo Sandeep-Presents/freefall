@@ -55,6 +55,34 @@ swift build -c "$CONFIG" --product FixtureApp
 swift build -c "$CONFIG" --product freefall-client
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
+# App Intents metadata (Shortcuts, Siri): generated from the Swift const-value
+# files SwiftPM already emitted. Needs full Xcode; skipped with a note otherwise.
+app_intents_metadata() {
+  res="$1"
+  command -v xcrun >/dev/null 2>&1 || return 0
+  xcrun --find appintentsmetadataprocessor >/dev/null 2>&1 || return 0
+  xcode_ver="$(xcodebuild -version 2>/dev/null | awk '/Build version/ {print $3}')"
+  [ -n "$xcode_ver" ] || return 0
+  ai_tmp="$(mktemp -d)"
+  find Sources/FreefallApp -name '*.swift' | sort > "$ai_tmp/sources"
+  bin_parent="$(dirname "$(dirname "$(swift build -c "$CONFIG" --show-bin-path)")")"
+  find "$bin_parent/Intermediates.noindex" \
+    -path "*/$CONFIG/FreefallApp*.build/Objects-normal/*/*.swiftconstvalues" 2>/dev/null | sort > "$ai_tmp/consts" || true
+  if [ ! -s "$ai_tmp/consts" ]; then
+    find .build -name '*.swiftconstvalues' 2>/dev/null | sort > "$ai_tmp/consts" || true
+  fi
+  if [ -s "$ai_tmp/consts" ]; then
+    tc="$(dirname "$(dirname "$(xcrun --find appintentsmetadataprocessor)")")"
+    if xcrun appintentsmetadataprocessor --output "$res" --toolchain-dir "$tc" --module-name FreefallApp \
+      --sdk-root "$(xcrun --show-sdk-path)" --xcode-version "$xcode_ver" --platform-family macOS \
+      --deployment-target 14.0 --target-triple "$(uname -m)-apple-macos14.0" \
+      --source-file-list "$ai_tmp/sources" --swift-const-vals-list "$ai_tmp/consts" --force >/dev/null 2>&1; then
+      echo "    extracted App Intents metadata (Shortcuts, Siri)"
+    fi
+  fi
+  rm -rf "$ai_tmp"
+}
+
 make_app() {
   name="$1"; exe="$2"; plist="$3"; ents="$4"; icon="${5:-}"
   app="$OUT/$name.app"
@@ -64,6 +92,9 @@ make_app() {
   cp "$plist" "$app/Contents/Info.plist"
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
+  fi
+  if [ "$name" = "Freefall" ]; then
+    app_intents_metadata "$app/Contents/Resources"
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then

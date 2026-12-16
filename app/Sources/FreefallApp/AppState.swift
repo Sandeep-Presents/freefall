@@ -33,6 +33,8 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var mode: String
     var notes: [String] = []
     var steps: [Step] = []
+    /// Where the request came from when it was not typed in the app (e.g. "Shortcut").
+    var source: String?
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 }
@@ -54,17 +56,19 @@ enum TaskBook {
 
     /// Applies a task update; a task first seen gets a new record (fresh
     /// UUID, start time and mode) even when an older run had the same task id.
-    static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
+    static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord],
+                       now: Date = Date(), source: String? = nil) {
         let key = run(session: session, task: t.task_id)
         if let i = tasks.firstIndex(where: { $0.run == key }) {
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
+            if tasks[i].source == nil { tasks[i].source = source }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+                                    mode: mode, notes: t.notes ?? [], source: source), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)
     }
@@ -359,6 +363,11 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
+    // Shortcut (App Intents) request state. One request runs at a time; forcedMode is restored afterwards.
+    var shortcutBusy = false
+    var shortcutTaskID: String?
+    var shortcutSaid = ""
+    var shortcutResult: String?
     var session: ClientSession?
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
@@ -692,6 +701,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        if shortcutBusy { shortcutResult = why }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -775,10 +785,7 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self] text in
-            self?.demoSaid = text
-            self?.showAnswer(text)
-        }
+        s.events.say = { [weak self] text in self?.say(text) }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
@@ -791,6 +798,7 @@ final class AppState: ObservableObject {
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
+            self?.shortcutBrainError(e)
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
@@ -870,6 +878,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if shortcutBusy { shortcutResult = "Stopped" }
         session?.userStop()
     }
 
@@ -962,9 +971,17 @@ final class AppState: ObservableObject {
         return MicrophoneChoice.resolve(uid: companion.microphoneUID, in: microphones.inputDevices())?.id
     }
 
+    /// A brain `say` (or a Shortcut answer): remembered for an in-flight Shortcut,
+    /// shown in the popover unless the first-run dry run owns the result.
+    func say(_ text: String) {
+        if shortcutBusy { shortcutSaid = text }
+        demoSaid = text
+        showAnswer(text)
+    }
+
     func showAnswer(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
+        guard !t.isEmpty, forcedMode == nil || shortcutBusy else { return }  // the first-run dry run shows its own result
         answer = t
         answerNote = nil
         answerIsProblem = false
@@ -1072,14 +1089,95 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
-        TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks,
+                        source: shortcutBusy ? "Shortcut" : nil)
         // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
+        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil && !shortcutBusy),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
+        shortcutTaskUpdated(t)
         demoProgress(t)
+    }
+
+    /// A brain error only ends an in-flight Ask when its own task is running and
+    /// the error is not one of the unrelated insert/audio/bad-event warnings.
+    func shortcutBrainError(_ e: ErrorEvent) {
+        guard shortcutBusy, shortcutTaskID != nil else { return }
+        if ["insert", "bad_event", "audio", "audio_busy", "audio_empty"].contains(e.code) { return }
+        shortcutResult = e.message.isEmpty ? e.code : e.message
+    }
+
+    /// Track the task a Shortcut started; its last said text (else final note) is the answer.
+    func shortcutTaskUpdated(_ t: TaskUpdated) {
+        guard shortcutBusy else { return }
+        if shortcutTaskID == nil { shortcutTaskID = t.task_id }
+        guard t.task_id == shortcutTaskID, t.state == "done" || t.state == "stopped" else { return }
+        let said = shortcutSaid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = t.notes?.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        shortcutResult = !said.isEmpty ? said : (!note.isEmpty ? note : (t.state == "done" ? "Done" : "Stopped"))
+    }
+
+    /// App Intents entry point: run one request in the chosen mode and return its final answer.
+    @MainActor
+    func shortcutAsk(_ text: String, mode: InputMode, timeout: Double = 120) async -> String {
+        let request = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else { return "Ask Freefall needs a request." }
+        guard disclosureAccepted else { return "Open Freefall and accept the first-run disclosure before using Ask Freefall." }
+        guard !shortcutBusy else { return "Freefall is already handling another Shortcut request." }
+        guard demo != .running else { return "Freefall is running its first dry run. Try again when it finishes." }
+        // Never tear down a running task or a pending confirmation on the Mac.
+        guard overlay.model.confirm == nil else { return "Freefall is waiting for a confirmation on the Mac." }
+        guard current == nil, pendingText.isEmpty else { return "Freefall is busy with another task." }
+        shortcutBusy = true
+        let previousForced = forcedMode
+        // A session that was already connected/connecting is restored after the request.
+        let hadSession = session != nil || status == .connecting
+        forcedMode = mode
+        // Reuse a connected session only when its mode already matches this request.
+        let switched = session == nil || status != .connected || session?.config.mode != effectiveMode
+        shortcutTaskID = nil
+        shortcutSaid = ""
+        shortcutResult = nil
+        defer {
+            shortcutBusy = false
+            forcedMode = previousForced
+            shortcutTaskID = nil
+            shortcutSaid = ""
+            if switched {
+                if hadSession {
+                    connect()
+                } else {
+                    session?.close()
+                    session = nil
+                    status = .off
+                }
+            }
+        }
+        if switched {
+            session?.close()
+            session = nil
+            status = .off
+            connect()
+        }
+        if let early = shortcutResult { return early }
+        ask(request)
+        let deadline = Date().addingTimeInterval(max(1, timeout))
+        while shortcutResult == nil && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if shortcutResult == nil {
+            stop()
+            return "Freefall did not finish within \(Int(timeout)) seconds."
+        }
+        return shortcutResult ?? "Stopped"
+    }
+
+    /// App Intents Stop: the same Esc-twice stop path, including releasing held input.
+    @MainActor
+    func shortcutStop() {
+        stop()
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
