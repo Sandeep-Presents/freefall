@@ -1094,6 +1094,10 @@ def cmd_run(args) -> int:
 
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
+    # Explicit logs remain readable even when the current config is broken.
+    if args.run is None:
+        args.run = load_config().runs_dir
+
     from .brain import timing_table
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
@@ -1316,7 +1320,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.set_defaults(func=cmd_models)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
-    rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
+    rp.add_argument("run", nargs="?", help="run file or directory (default: latest log in the configured runs_dir)")
     rp.set_defaults(func=cmd_replay)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
