@@ -164,11 +164,14 @@ class GeminiTranscription:
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        from ..providers.gemini import default_thinking
+
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self._thinking = default_thinking(self.model)
         self.last_ms = 0.0
 
     @property
@@ -185,35 +188,43 @@ class GeminiTranscription:
         if self.key_missing:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"inline_data": {"mime_type": "audio/wav", "data": audio_b64}},
-                        {"text": self.prompt},
-                    ],
-                }
-            ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
-        }
-        t0 = time.perf_counter()
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self._key, "content-type": "application/json"},
-            json=payload,
-            timeout=httpx.Timeout(30.0),
-        )
-        self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        parts = [
-            part.get("text", "")
-            for cand in resp.json().get("candidates", [])
-            for part in cand.get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
-        ]
-        return "".join(parts).strip()
+        thinking = self._thinking
+        while True:
+            gen: dict = {"temperature": 0.0, "maxOutputTokens": 1024}
+            if thinking:
+                gen["thinkingConfig"] = dict(thinking)
+            payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"inline_data": {"mime_type": "audio/wav", "data": audio_b64}},
+                            {"text": self.prompt},
+                        ],
+                    }
+                ],
+                "generationConfig": gen,
+            }
+            t0 = time.perf_counter()
+            resp = await client(self.base_url).post(
+                f"{self.base_url}/models/{self.model}:generateContent",
+                headers={"x-goog-api-key": self._key, "content-type": "application/json"},
+                json=payload,
+                timeout=httpx.Timeout(30.0),
+            )
+            self.last_ms = (time.perf_counter() - t0) * 1000
+            if resp.status_code == 400 and thinking:
+                thinking = None
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+            parts = [
+                part.get("text", "")
+                for cand in resp.json().get("candidates", [])
+                for part in cand.get("content", {}).get("parts", [])
+                if part.get("text") and not part.get("thought")
+            ]
+            return "".join(parts).strip()
 
 
 class LocalURLError(ValueError):

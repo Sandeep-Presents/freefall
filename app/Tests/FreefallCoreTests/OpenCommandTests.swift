@@ -51,4 +51,34 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func resolvesUniqueTrailingAppWordsAndRefusesAmbiguity() {
+        let vendorApps: [String: [String]] = [
+            "/Applications": [
+                "Microsoft Edge.app",
+                "Google Chrome.app",
+                "Visual Studio Code.app",
+                "Microsoft Word.app",
+                "Quick Word.app",
+                "Notes.app",
+                "Apple Notes.app",
+                "Notes.txt",
+            ],
+            "/System/Applications": ["System Settings.app"],
+        ]
+        func find(_ name: String) -> OpenTarget? {
+            OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { vendorApps[$0] ?? [] })
+        }
+        #expect(find("Edge") == .app(path: "/Applications/Microsoft Edge.app"))
+        #expect(find("chrome") == .app(path: "/Applications/Google Chrome.app"))
+        #expect(find("Code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(find("Studio Code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(find("Settings") == .app(path: "/System/Applications/System Settings.app"))
+        // Exact match wins over trailing-word match.
+        #expect(find("Notes") == .app(path: "/Applications/Notes.app"))
+        // Ambiguous trailing-word match (Microsoft Word vs Quick Word) is refused.
+        #expect(find("Word") == nil)
+        // Single-character queries are refused.
+        #expect(find("e") == nil)
+    }
 }
