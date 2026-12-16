@@ -76,7 +76,7 @@ def test_brain_error_takes_the_last_reason():
 
 
 def test_stop_removes_the_control_socket(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(prompt.Path, "home", lambda: tmp_path)  # Windows reads USERPROFILE, not HOME
     sock = tmp_path / ".freefall" / "control-5000.sock"
     sock.parent.mkdir()
     sock.touch()
