@@ -94,6 +94,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var emergencyStop: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -231,6 +232,11 @@ public final class ClientSession {
         }
     }
 
+    private var handsFreeMic = false
+    public func setHandsFreeMic(_ on: Bool) {
+        handsFreeMic = on
+        send(EventType.inputAudioHandsfree, ["on": on])
+    }
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
 
@@ -244,7 +250,7 @@ public final class ClientSession {
 
     /// What this client tells the brain it can do.
     var capabilities: [String] {
-        var c = Freefall.capabilities
+        var c = Freefall.capabilities + ["audio.handsfree"]
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -906,7 +912,7 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if live == nil, !stopped, !handsFreeMic { speaker?.speak(text) }
         events.say(text)
     }
 
@@ -1234,6 +1240,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            events.emergencyStop()
             voice.flush()
             escapePressed()
         }

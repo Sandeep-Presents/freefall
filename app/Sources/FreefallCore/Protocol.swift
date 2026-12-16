@@ -5,6 +5,7 @@ public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
+    public static let inputAudioHandsfree = "input.audio.handsfree"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
@@ -471,6 +472,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var handsfree: Bool? = nil
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
