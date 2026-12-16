@@ -118,17 +118,15 @@ install_macos() {
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
   [ -w "$DEST" ] || fail "cannot write to $DEST"
-  STAGE="$DEST/.Freefall.app.installing"
-  rm -rf "$STAGE"
-  ditto "$MNT/Freefall.app" "$STAGE" || fail "could not copy Freefall.app to $DEST"
+  STAGE=$(mktemp -d "$DEST/.Freefall.app.installing.XXXXXX") || fail "cannot create a staging directory in $DEST"
+  ditto "$MNT/Freefall.app" "$STAGE/Freefall.app" || fail "could not copy Freefall.app to $DEST"
   hdiutil detach -quiet "$MNT" >/dev/null 2>&1 || hdiutil detach -force -quiet "$MNT" >/dev/null 2>&1 || true
   MNT=""
 
   if [ -e "$DEST/Freefall.app" ]; then
     rm -rf "$DEST/Freefall.app" || fail "could not replace $DEST/Freefall.app"
   fi
-  mv "$STAGE" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
-  STAGE=""
+  mv "$STAGE/Freefall.app" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
   # Only this app, and only after its checksum matched.
   xattr -dr com.apple.quarantine "$DEST/Freefall.app" 2>/dev/null || true
   say "Installed $DEST/Freefall.app"

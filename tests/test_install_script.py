@@ -181,6 +181,20 @@ def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
     assert not mounted(tmp_path) and not leftovers(tmp_path)
 
 
+def test_macos_install_preserves_another_staging_directory(tmp_path, mac_release):
+    write_sums(mac_release, {DMG: sha256(mac_release / DMG)})
+    dest = tmp_path / "Apps"
+    other_staging = dest / ".Freefall.app.installing"
+    other_staging.mkdir(parents=True)
+    marker = other_staging / "unrelated"
+    marker.write_text("keep", encoding="utf-8")
+
+    result = run(tmp_path, mac_release, dest)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert sorted(p.name for p in dest.iterdir()) == [".Freefall.app.installing", "Freefall.app"]
+
+
 def test_bad_hash_keeps_the_existing_install(tmp_path, mac_release):
     write_sums(mac_release, {DMG: "0" * 64})
     dest = tmp_path / "Apps"
