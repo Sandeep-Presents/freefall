@@ -20,6 +20,12 @@ OLLAMA_PORT = 11434
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 
+def sends_temperature(model: str) -> bool:
+    """Newer Claude models reject `temperature` with HTTP 400, also behind an
+    OpenAI-compatible gateway (GPUStack, OpenRouter's anthropic/claude-*)."""
+    return not model.rsplit("/", 1)[-1].lower().startswith("claude")
+
+
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
     if images:
@@ -30,14 +36,16 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         if text:
             parts.append({"type": "text", "text": text})
         out[-1]["content"] = parts
-    return {
+    payload = {
         "model": model,
         "messages": out,
         "stream": True,
         "max_tokens": max_tokens,
-        "temperature": 0.2,
         "stream_options": {"include_usage": True},
     }
+    if sends_temperature(model):
+        payload["temperature"] = 0.2
+    return payload
 
 
 class OpenAICompatibleProvider:
