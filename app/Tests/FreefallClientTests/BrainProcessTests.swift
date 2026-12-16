@@ -19,6 +19,25 @@ import Testing
         FileManager.default.temporaryDirectory.appendingPathComponent("freefall-test-\(name)-\(UUID().uuidString).log")
     }
 
+    /// A stand-in brain that prints `FAKE_LOG_LINE` and exits right away, so
+    /// log tests run offline without a key or a listening port.
+    func fakeBrainScript() throws -> String {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freefall-test-brain-\(UUID().uuidString).sh")
+        try "#!/bin/sh\necho \"$FAKE_LOG_LINE\"\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url.path
+    }
+
+    func fakeBrain(_ script: String, log: URL) -> BrainProcess {
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: script, root: "/nonexistent")
+        b.bundlePath = "/nonexistent/app/build/Freefall.app"
+        b.logURL = log
+        b.startTimeout = 5
+        return b
+    }
+
     func freePort() -> Int {
         for _ in 0..<20 {
             let p = Int.random(in: 20000...40000)
@@ -87,6 +106,73 @@ import Testing
         #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
             == .failed(BrainLaunch.notInstalledMessage))
         #expect(!b.running)
+    }
+
+    @Test func newBrainLogIsOwnerOnlyWithStartSeparator() throws {
+        let script = try fakeBrainScript()
+        defer { try? FileManager.default.removeItem(atPath: script) }
+        let log = scratchLog("create")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let b = fakeBrain(script, log: log)
+        b.baseEnvironment = ["FAKE_LOG_LINE": "fresh brain output"]
+        _ = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo",
+                    keys: ["OPENROUTER_API_KEY": Self.syntheticKey])
+        let text = try String(contentsOf: log, encoding: .utf8)
+        #expect(text.range(of: #"--- brain start \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"#,
+                           options: .regularExpression) != nil, "log: \(text)")
+        #expect(text.contains("fresh brain output"))
+        #expect(!text.contains(Self.syntheticKey), "the log must never hold keys")
+        let attrs = try FileManager.default.attributesOfItem(atPath: log.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+    }
+
+    @Test func brainLogAppendsAcrossRestarts() throws {
+        let script = try fakeBrainScript()
+        defer { try? FileManager.default.removeItem(atPath: script) }
+        let log = scratchLog("append")
+        defer { try? FileManager.default.removeItem(at: log) }
+        try "output from an earlier run\n".write(to: log, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: log.path)
+
+        let first = fakeBrain(script, log: log)
+        first.baseEnvironment = ["FAKE_LOG_LINE": "first restart output"]
+        _ = first.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
+
+        let second = fakeBrain(script, log: log)
+        second.baseEnvironment = ["FAKE_LOG_LINE": "second restart output"]
+        _ = second.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
+
+        let text = try String(contentsOf: log, encoding: .utf8)
+        let old = try #require(text.range(of: "output from an earlier run"))
+        let firstSep = try #require(text.range(of: "\n--- brain start "))
+        let firstOut = try #require(text.range(of: "first restart output"))
+        let secondSep = try #require(text.range(of: "\n--- brain start ", range: firstSep.upperBound..<text.endIndex))
+        let secondOut = try #require(text.range(of: "second restart output"))
+        #expect(old.upperBound <= firstSep.lowerBound, "old output must survive a restart")
+        #expect(firstSep.upperBound <= firstOut.lowerBound)
+        #expect(firstOut.upperBound <= secondSep.lowerBound)
+        #expect(secondSep.upperBound <= secondOut.lowerBound)
+        #expect(text.components(separatedBy: "--- brain start ").count - 1 == 2)
+        let attrs = try FileManager.default.attributesOfItem(atPath: log.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+    }
+
+    @Test func failedRestartExplainsOnlyTheNewRun() throws {
+        let script = try fakeBrainScript()
+        defer { try? FileManager.default.removeItem(atPath: script) }
+        let log = scratchLog("failure")
+        defer { try? FileManager.default.removeItem(at: log) }
+        try "old failure text\n".write(to: log, atomically: true, encoding: .utf8)
+        let b = fakeBrain(script, log: log)
+        b.baseEnvironment = ["FAKE_LOG_LINE": "new failure text"]
+        guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {
+            Issue.record("expected a failure")
+            return
+        }
+        #expect(why == "The brain stopped: new failure text")
+        let text = try String(contentsOf: log, encoding: .utf8)
+        #expect(text.contains("old failure text"))
+        #expect(text.contains("new failure text"))
     }
 
     @Test func brainThatExitsIsExplained() {

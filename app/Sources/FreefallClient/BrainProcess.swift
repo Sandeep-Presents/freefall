@@ -149,8 +149,9 @@ public final class BrainProcess {
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        if let h = try? FileHandle(forWritingTo: log) {
+        // Append to it so a restart keeps the previous run's output.
+        let openedLog = Self.openLogForAppend(log)
+        if let h = openedLog?.handle {
             p.standardOutput = h
             p.standardError = h
         }
@@ -173,7 +174,7 @@ public final class BrainProcess {
             if !p.isRunning { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
+        let tail = BrainLaunch.redact(logTail(from: openedLog?.contentOffset ?? 0), secrets: Array(keys.values))
         stopNow()
         return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
     }
@@ -185,9 +186,32 @@ public final class BrainProcess {
         stdinPipe = nil
     }
 
-    func logTail(bytes: Int = 4000) -> String {
+    /// Open the brain log for appending. A missing file is created 0600 and an
+    /// existing one is set back to 0600. O_APPEND keeps every write at the end,
+    /// including the child's output. A dated separator with no keys marks each
+    /// start so a restart keeps earlier runs; `contentOffset` is where this
+    /// run's output begins.
+    static func openLogForAppend(_ url: URL) -> (handle: FileHandle, contentOffset: UInt64)? {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        guard let h = try? FileHandle(forWritingTo: url) else { return nil }
+        _ = fchmod(h.fileDescriptor, 0o600)
+        _ = fcntl(h.fileDescriptor, F_SETFL, fcntl(h.fileDescriptor, F_GETFL) | O_APPEND)
+        _ = try? h.seekToEnd()
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        if let line = "\n--- brain start \(stamp) ---\n".data(using: .utf8) {
+            try? h.write(contentsOf: line)
+        }
+        let offset = (try? h.offset()) ?? 0
+        return (h, offset)
+    }
+
+    func logTail(bytes: Int = 4000, from offset: UInt64 = 0) -> String {
         guard let d = try? Data(contentsOf: logURL) else { return "" }
-        return String(decoding: d.suffix(bytes), as: UTF8.self)
+        let start = Int(min(offset, UInt64(d.count)))
+        return String(decoding: d[start...].suffix(bytes), as: UTF8.self)
     }
 
     func stopNow() {
