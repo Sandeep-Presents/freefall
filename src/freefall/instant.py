@@ -8,6 +8,10 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Hindi/Hinglish: is page par dhundho, wapas/aage jao, page refresh karo,
+     naya tab kholo, undo karo; neeche/upar scroll karo, ek page neeche,
+     agla/pichla tab, zoom badhao/kam karo, click karo, dobara/thoda aur,
+     <app> kholo, likho <text>, plus Devanagari equivalents)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
@@ -72,23 +76,36 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
-# Common app shortcuts, English and Spanish, by exact phrasing only: anything
-# longer ("find Jev on this page", "go back to the inbox") goes to the model.
-# Each is one key chord, so nothing is typed and no text field is involved.
+# Common app shortcuts, English, Spanish and Hindi/Hinglish, by exact
+# phrasing only: anything longer ("find Jev on this page", "go back to the
+# inbox") goes to the model. Each is one key chord, so nothing is typed and
+# no text field is involved.
 _SHORTCUT_PHRASES = {
     "find": (
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|is\s+page\s+par\s+(?:dhundho|dhundo|dhoondo)"
+        r"|इस\s+पेज\s+पर\s+(?:ढूंढो|ढूँढो)"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": (
+        r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
+        r"|wapas\s+jao|वापस\s+जाओ"
+    ),
+    # A bare "forward" could mean an email, so the Hindi forms also need the verb.
+    "forward": (
+        r"go\s+forward|(?:ir\s+)?adelante|avanzar|aage\s+jao|आगे\s+जाओ"
+    ),
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
+        r"|page\s+refresh\s+karo|पेज\s+(?:रिफ्रेश|रिफ्रेस)\s+करो"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
-    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "new_tab": (
+        r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a"
+        r"|naya\s+tab\s+kholo|नया\s+टैब\s+खोलो"
+    ),
+    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|undo\s+karo|अनडू\s+करो",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -152,10 +169,49 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
 
 
 _REPEAT = re.compile(
-    r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
-    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
+    r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling"
+    r"|scroll\s+more|more|dobara|दोबारा)"
+    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more|thoda\s+aur|थोड़ा?\s+और))$",
     re.I,
 )
+# Hindi/Hinglish instant commands (#1004), same command set as the English
+# grammar above, exact phrases only. Anything longer or ambiguous goes to
+# the model, exactly like the English grammar.
+_SCROLL_HI = re.compile(
+    r"^(neeche|niche|upar|uper|oopar|नीचे|ऊपर)\s+(?:scroll|स्क्रॉल|स्क्रोल)"
+    r"\s+(?:karo|करो)$",
+    re.I,
+)
+_SCROLL_HI_DOWN = frozenset({"neeche", "niche", "नीचे"})
+_PAGE_HI = re.compile(
+    r"^ek\s+page\s+(neeche|niche|upar|uper|oopar)$|^एक\s+पेज\s+(नीचे|ऊपर)$",
+    re.I,
+)
+_TAB_HI = re.compile(
+    r"^(agla|अगला)\s+(?:tab|टैब)$|^(pichla|pichhla|पिछला)\s+(?:tab|टैब)$",
+    re.I,
+)
+_ZOOM_HI = re.compile(
+    r"^(?:zoom|ज़ूम|जूम)\s+(badhao|बढ़ाओ|bada\s+karo|बड़ा\s+करो"
+    r"|kam\s+karo|कम\s+करो|chota\s+karo|chhota\s+karo|छोटा\s+करो)$",
+    re.I,
+)
+_ZOOM_HI_IN = frozenset({"badhao", "बढ़ाओ", "bada karo", "बड़ा करो"})
+_CLICK_HI = re.compile(r"^(?:(double|right)[\s-]+)?click\s+karo$|^क्लिक\s+करो$", re.I)
+# "<app> kholo": Hindi word order for opening an app ("chrome kholo").
+# A plain suffix check, not a `.*` regex: two adjacent greedy matchers
+# backtrack quadratically on long pasted inputs (test_padded_requests).
+_KHOLO_SUFFIXES = ("kholo", "खोलो")
+
+
+def _kholo_name(s: str, low: str) -> str | None:
+    """The app name in "<app> kholo", or None when it is not that shape."""
+    for suffix in _KHOLO_SUFFIXES:
+        if low.endswith(suffix) and len(low) > len(suffix):
+            head = s[: -len(suffix)]
+            if head and head[-1].isspace():
+                return head.strip()
+    return None
 
 
 class InstantError(ValueError):
@@ -182,6 +238,24 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+def _open_name(name: str) -> Intent | None:
+    """An `open` intent for an app/folder `name`, or None (send it to the model)."""
+    name = re.sub(r"^(the|my)\s+", "", name, flags=re.I).strip()
+    name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
+    name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+    if (
+        not name
+        or len(name) > MAX_OPEN_CHARS
+        or len(name.split()) > 4
+        or not _OPEN_NAME.match(name)
+        or _ARTICLE.match(name)
+        or _TASKY.search(name)
+        or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+    ):
+        return None
+    return Intent("open", text=name)
 
 
 def match(
@@ -237,7 +311,7 @@ def match(
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
 
-    if verb == "type" and rest:
+    if verb in ("type", "likho", "लिखो") and rest:
         q = _quoted(rest)
         if q is not None:
             body = q
@@ -252,20 +326,43 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
-        name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
-        if (
-            not name
-            or len(name) > MAX_OPEN_CHARS
-            or len(name.split()) > 4
-            or not _OPEN_NAME.match(name)
-            or _ARTICLE.match(name)
-            or _TASKY.search(name)
-            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
-        ):
-            return None
-        return Intent("open", text=name)
+        return _open_name(rest)
+
+    m = _kholo_name(s, low)
+    if m is not None:
+        opened = _open_name(m)
+        if opened is not None:
+            return opened
+
+    m = _SCROLL_HI.match(low)
+    if m:
+        sign = 1 if m.group(1) in _SCROLL_HI_DOWN else -1
+        return Intent("scroll", dy=sign * DEFAULT_NOTCHES * NOTCH_PX)
+
+    m = _PAGE_HI.match(low)
+    if m:
+        direction = m.group(1) or m.group(2)
+        return Intent("scroll", pages=1.0 if direction in _SCROLL_HI_DOWN else -1.0)
+
+    m = _TAB_HI.match(low)
+    if m:
+        keys = ("control", "tab") if m.group(1) else ("control", "shift", "tab")
+        return Intent("press", keys=keys)
+
+    m = _ZOOM_HI.match(low)
+    if m:
+        word = re.sub(r"\s+", " ", m.group(1)).strip()
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
+        return Intent("press", keys=(shortcut, "=") if word in _ZOOM_HI_IN else (shortcut, "-"))
+
+    m = _CLICK_HI.match(low)
+    if m:
+        modifier = m.group(1)
+        if modifier == "double":
+            return Intent("click", count=2)
+        if modifier == "right":
+            return Intent("click", button="right")
+        return Intent("click")
 
     m = _SCROLL.match(low)
     if m:
