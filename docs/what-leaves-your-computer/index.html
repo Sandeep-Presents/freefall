@@ -43,7 +43,7 @@
         { "@type": "Question", "name": "Can Freefall run with nothing leaving my Mac?",
           "acceptedAnswer": { "@type": "Answer", "text": "Yes: use a local planner model, the offline local decision model, type your requests instead of speaking, and leave Live mode off. Voice is transcribed by a speech-to-text provider, OpenAI by default." } },
         { "@type": "Question", "name": "Where are my API keys stored?",
-          "acceptedAnswer": { "@type": "Answer", "text": "The app keeps keys in your login Keychain and passes them only to the local brain process it starts. Keys go to the provider they belong to as the request's authorization, and are never written to files or logs." } }
+          "acceptedAnswer": { "@type": "Answer", "text": "The app keeps keys in your login Keychain and passes them only to the local brain process it starts. Keys authenticate requests to the endpoint configured for that provider and are never written to files or logs." } }
       ]
     }
   ]
@@ -127,7 +127,7 @@
   <h2>What never leaves</h2>
   <ul>
     <li><b>Telemetry.</b> There is none. Timing logs are written locally under <code>runs/</code>.</li>
-    <li><b>Your API keys,</b> except to the provider they belong to. The app stores them in your login Keychain and hands them only to the local brain process it starts. They are never written to files or logs, and provider errors that echo a key back are scrubbed.</li>
+    <li><b>Your API keys,</b> except as authentication to the endpoint configured for that provider. The app stores them in your login Keychain and hands them only to the local brain process it starts. They are never written to files or logs, and provider errors that echo a key back are scrubbed.</li>
     <li><b>Password field values.</b> They are never read from the accessibility tree.</li>
   </ul>
 
@@ -145,7 +145,7 @@
   <h3>Can Freefall run with nothing leaving my Mac?</h3>
   <p>Yes: use a local planner model, the offline <code>local</code> decision model, type your requests instead of speaking, and leave Live mode off. Voice is transcribed by a speech-to-text provider, OpenAI by default.</p>
   <h3>Where are my API keys stored?</h3>
-  <p>The app keeps keys in your login Keychain and passes them only to the local brain process it starts. Keys go to the provider they belong to as the request's authorization, and are never written to files or logs.</p>
+  <p>The app keeps keys in your login Keychain and passes them only to the local brain process it starts. Keys authenticate requests to the endpoint configured for that provider and are never written to files or logs.</p>
   </section>
 
   <p>Read the code: <a href="https://github.com/walidboulanouar/freefall">Freefall on GitHub</a>. If something here does not match it, please open an issue.</p>
