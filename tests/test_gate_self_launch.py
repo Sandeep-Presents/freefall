@@ -179,3 +179,16 @@ def test_the_rule_stays_fast_at_the_type_cap(unit):
         starts_freefall_agent(text)
         best = min(best, time.perf_counter() - t0)
     assert best < 0.015, (unit, best)  # about 2 ms here
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cat <(freefall run --live --yes-live)",
+        "tee >(freefall run --live --yes-live)",
+    ],
+)
+def test_process_substitution_starts_a_command(monkeypatch, text):
+    # bash runs the command inside <( ) or >( ) like $( ): refuse it, do not just ask.
+    assert starts_freefall_agent(text) == "deny"
+    assert verdict(monkeypatch, typed(text), confirmations=False) == "deny"

@@ -199,7 +199,8 @@ _CHECKS_OFF = re.compile(
 def at_command_position(text: str, start: int) -> bool:
     """Whether a shell starts a new command at text[start]: the start of the
     text or of a line (any of LINE_BREAKS: each types as Return), or after
-    ; & | $(, also opening a subshell or backtick substitution there.
+    ; & | $(, <( or >( (command or process substitution), also opening a
+    subshell or backtick substitution there.
     Mid-sentence Markdown code and prose are not. Linear: one step back per
     skipped character (a regex search here grew with the square of the input)."""
     j = start
@@ -207,7 +208,7 @@ def at_command_position(text: str, start: int) -> bool:
         j -= 1
     if j == 0 or text[j - 1] in ";&|" or text[j - 1] in LINE_BREAKS:
         return True
-    if text[j - 1] == "$" and text[j : j + 1] == "(":
+    if text[j - 1] in "$<>" and text[j : j + 1] == "(":
         return True
     return any(ch in LINE_BREAKS for ch in text[j:start])
 
