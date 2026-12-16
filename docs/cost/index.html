@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What an hour of Freefall costs, per provider</title>
+<meta name="description" content="One stated workload — turns, frames, decider checks and speech minutes — priced per provider and model with published unit prices, sources and check dates. A local model costs $0.">
+<link rel="canonical" href="https://walidboulanouar.github.io/freefall/cost/">
+<meta name="robots" content="index, follow">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Freefall">
+<meta property="og:title" content="What an hour of Freefall costs">
+<meta property="og:description" content="Per-provider hourly cost for one stated workload, with sources and dates.">
+<meta property="og:url" content="https://walidboulanouar.github.io/freefall/cost/">
+<meta property="og:image" content="https://walidboulanouar.github.io/freefall/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="../" aria-label="Freefall home">
+      <img class="light" src="../assets/freefall-logo-light.png" alt="Freefall" width="107" height="24">
+      <img class="dark" src="../assets/freefall-logo-dark.png" alt="Freefall" width="107" height="24">
+    </a>
+    <nav aria-label="Main">
+      <a href="../freefall-vs-openai-skydive/">Vs OpenAI Skydive</a>
+      <a href="../best-openai-skydive-alternatives/">Alternatives</a>
+      <a href="../what-leaves-your-computer/">Privacy</a>
+      <a class="nav-gh" href="https://github.com/walidboulanouar/freefall">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<article class="wrap">
+  <h1>What an hour of Freefall costs</h1>
+  <p class="dateline">Prices checked 16 Dec 2026 at the source in each row. Your usage decides the real number; regenerate this table with <code>scripts/cost_table.py</code>.</p>
+
+  <h2>The workload</h2>
+  <p>One hour of steady use, in plain words:</p>
+  <ul>
+    <li><b>60 planning turns</b> — about one per minute while Freefall works.</li>
+    <li>Each turn sends <b>2,500 text tokens</b> (instructions, task, accessibility list) and <b>one frame ≈ 1,000 image tokens</b> (a 1280 px JPEG), and writes <b>≈ 100 output tokens</b> of command lines.</li>
+    <li><b>120 decision-model checks</b> — about two per minute — at ≈ 300 input and 30 output tokens each, on the default <code>openai:gpt-4o-mini</code> decisions.</li>
+    <li><b>10 minutes of push-to-talk</b> on the default <code>openai:gpt-4o-mini-transcribe</code> speech model.</li>
+  </ul>
+  <p>"With decider + speech" adds those two shared extras (about $0.04 for this workload) to the planner column. Live mode, retries and long tasks raise usage; a local decision model and typed requests lower it.</p>
+
+  <h2>Per provider and model</h2>
+  <div class="table">
+  <table>
+    <thead><tr><th>Provider</th><th>Model</th><th>Planner $/hour</th><th>With decider + speech</th><th>Price source (checked)</th></tr></thead>
+    <tbody>
+<!-- cost-table:generated -->
+      <tr><th>Google Gemini</th><td><code>gemini:gemini-2.5-flash-lite</code></td><td>$0.02</td><td>$0.06</td><td><a href="https://ai.google.dev/gemini-api/docs/pricing">price</a> (2026-12-16)</td></tr>
+      <tr><th>OpenRouter</th><td><code>openrouter:google/gemini-2.5-flash-lite</code></td><td>$0.02</td><td>$0.06</td><td><a href="https://openrouter.ai/google/gemini-2.5-flash-lite">price</a> (2026-12-16)</td></tr>
+      <tr><th>DeepSeek</th><td><code>deepseek:deepseek-chat</code></td><td>$0.06</td><td>$0.10</td><td><a href="https://api-docs.deepseek.com/quick_start/pricing">price</a> (2026-12-16)</td></tr>
+      <tr><th>OpenAI</th><td><code>openai:gpt-4.1-mini</code></td><td>$0.09</td><td>$0.13</td><td><a href="https://openai.com/api/pricing/">price</a> (2026-12-16)</td></tr>
+      <tr><th>Anthropic</th><td><code>anthropic:claude-haiku-4-5</code></td><td>$0.24</td><td>$0.28</td><td><a href="https://docs.anthropic.com/en/docs/about-claude/pricing">price</a> (2026-12-16)</td></tr>
+      <tr><th>OpenAI</th><td><code>openai:gpt-4o</code></td><td>$0.58</td><td>$0.62</td><td><a href="https://openai.com/api/pricing/">price</a> (2026-12-16)</td></tr>
+      <tr><th>Anthropic</th><td><code>anthropic:claude-sonnet-4-5</code></td><td>$0.72</td><td>$0.76</td><td><a href="https://docs.anthropic.com/en/docs/about-claude/pricing">price</a> (2026-12-16)</td></tr>
+      <tr><th>Local (Ollama, LM Studio, vLLM)</th><td><code>ollama:&lt;model&gt;</code></td><td>$0.00</td><td>$0.04 $0 of model usage — you supply the hardware; a quantized 8B planner needs roughly 8 GB of free memory.</td><td><a href="https://ollama.com/">price</a> (2026-12-16)</td></tr>
+<!-- cost-table:end -->
+    </tbody>
+  </table>
+  </div>
+  <p class="muted small">Prices are per million tokens (or per minute of audio) from each provider's public page on the date shown. Cached input, batch pricing and free tiers can lower them; none is guaranteed to last.</p>
+
+  <h2>Reading the table</h2>
+  <ul>
+    <li>The cheapest hosted planners cost a few cents an hour for this workload; the strongest models stay under a dollar.</li>
+    <li><b>A local model is $0</b> of model usage — you supply the hardware instead. With the <code>local</code> decision model and typed requests, the shared extras go to $0 too and nothing leaves the machine.</li>
+    <li>Push-to-talk minutes go to your speech-to-text provider (OpenAI by default); an on-device speech model makes them free and private.</li>
+  </ul>
+
+  <p>Read the code: <a href="https://github.com/walidboulanouar/freefall">Freefall on GitHub</a>. If a price here is stale, <code>scripts/cost_data.json</code> holds the numbers and <code>scripts/cost_table.py</code> regenerates the rows — a pull request is welcome.</p>
+</article>
+</main>
+
+<footer>
+  <nav class="wrap guides" aria-label="Guides"><a href="../best-openai-skydive-alternatives/">Best OpenAI Skydive alternatives</a> · <a href="../freefall-vs-openai-skydive/">Freefall vs OpenAI Skydive</a> · <a href="../freefall-vs-opensky/">Freefall vs Opensky</a> · <a href="../openai-skydive-alternative-windows/">For Windows</a> · <a href="../openai-skydive-alternative-linux/">For Linux</a> · <a href="../openai-skydive-alternative-france-eu/">France and the EU</a> · <a href="../what-leaves-your-computer/">What leaves your computer</a></nav>
+  <div class="wrap">
+    <span>Freefall is open source under the MIT license. Not affiliated with OpenAI, Anthropic or Google.</span>
+    <span><a href="https://github.com/walidboulanouar/freefall">GitHub</a> · <a href="../llms.txt">llms.txt</a> · <a href="../sitemap.xml">Sitemap</a></span>
+  </div>
+</footer>
+</body>
+</html>

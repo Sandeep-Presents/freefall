@@ -1,0 +1,88 @@
+{
+  "workload": {
+    "turns_per_hour": 60,
+    "input_text_tokens_per_turn": 2500,
+    "image_tokens_per_turn": 1000,
+    "output_tokens_per_turn": 100,
+    "decider_checks_per_hour": 120,
+    "decider_input_tokens": 300,
+    "decider_output_tokens": 30,
+    "speech_minutes_per_hour": 10
+  },
+  "extras": {
+    "decider_model": "openai:gpt-4o-mini decisions",
+    "decider_input_per_mtok": 0.15,
+    "decider_output_per_mtok": 0.60,
+    "stt_model": "openai:gpt-4o-mini-transcribe",
+    "stt_per_minute": 0.003,
+    "source": "https://openai.com/api/pricing/",
+    "checked": "2026-12-16"
+  },
+  "models": [
+    {
+      "provider": "Google Gemini",
+      "model": "gemini:gemini-2.5-flash-lite",
+      "input_per_mtok": 0.10,
+      "output_per_mtok": 0.40,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "OpenRouter",
+      "model": "openrouter:google/gemini-2.5-flash-lite",
+      "input_per_mtok": 0.10,
+      "output_per_mtok": 0.40,
+      "source": "https://openrouter.ai/google/gemini-2.5-flash-lite",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "DeepSeek",
+      "model": "deepseek:deepseek-chat",
+      "input_per_mtok": 0.27,
+      "output_per_mtok": 1.10,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "OpenAI",
+      "model": "openai:gpt-4.1-mini",
+      "input_per_mtok": 0.40,
+      "output_per_mtok": 1.60,
+      "source": "https://openai.com/api/pricing/",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "Anthropic",
+      "model": "anthropic:claude-haiku-4-5",
+      "input_per_mtok": 1.00,
+      "output_per_mtok": 5.00,
+      "source": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "OpenAI",
+      "model": "openai:gpt-4o",
+      "input_per_mtok": 2.50,
+      "output_per_mtok": 10.00,
+      "source": "https://openai.com/api/pricing/",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "Anthropic",
+      "model": "anthropic:claude-sonnet-4-5",
+      "input_per_mtok": 3.00,
+      "output_per_mtok": 15.00,
+      "source": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "checked": "2026-12-16"
+    },
+    {
+      "provider": "Local (Ollama, LM Studio, vLLM)",
+      "model": "ollama:<model>",
+      "input_per_mtok": 0.0,
+      "output_per_mtok": 0.0,
+      "source": "https://ollama.com/",
+      "checked": "2026-12-16",
+      "note": "$0 of model usage — you supply the hardware; a quantized 8B planner needs roughly 8 GB of free memory."
+    }
+  ]
+}

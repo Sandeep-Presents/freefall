@@ -468,6 +468,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
+**What does an hour cost?** For a stated workload — 60 planning turns, 120 decision checks and 10 speech minutes — a few cents on the cheap hosted models, under a dollar on the strongest, and $0 of model usage on a local model. Numbers, sources and the script that recomputes them: [What an hour of Freefall costs](https://walidboulanouar.github.io/freefall/cost/).
+
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 
 **What does `network (cache write failed)` mean in `freefall models`?** The list is fresh, but Freefall could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
