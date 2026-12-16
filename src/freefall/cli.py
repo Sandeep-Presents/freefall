@@ -515,6 +515,11 @@ LOCAL_STT_START = (
 )
 
 
+def this_machine() -> str:
+    """How doctor names the computer it runs on: "this Mac" only on a Mac."""
+    return "this Mac" if sys.platform == "darwin" else "this computer"
+
+
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
@@ -538,21 +543,21 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                f"the voice on {this_machine()} with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on {this_machine()}: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is not on {this_machine()} ({base}). Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
+        f"Voice is set to stay on {this_machine()}, but no local Whisper server answers at {base}. "
         f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
     )
 
@@ -669,7 +674,7 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print(f"Agent CLIs signed in on {this_machine()} (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
