@@ -217,6 +217,12 @@ extension OnboardingView {
                             SecureField("Paste your \(chosen.name) key", text: $keyDraft.value)
                                 .textFieldStyle(.roundedBorder).font(.body)
                                 .onSubmit(checkAndSaveKey)
+                                .onChange(of: keyDraft.value) { _, _ in
+                                    // An edit retires the previous verdict and
+                                    // unblocks the button during a slow check.
+                                    keyCheck = .idle
+                                    keyDraft.noteEdit()
+                                }
                         }
                     }
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
@@ -234,8 +240,7 @@ extension OnboardingView {
                         .obLabel(verdict.message)
                     if (verdict == .unreachable || verdict == .refused) && keyDraft.canSave {
                         Button("Save without checking") {
-                            saveKey()
-                            if hasKey { keyCheck = .done(.notVerified) }
+                            if saveKey() { keyCheck = .done(.notVerified) }
                         }
                         .buttonStyle(OBTextButton(accent: true))
                             .obControl("Save without checking", hint: "Saves the key to the login Keychain without asking \(chosen.name)")
@@ -272,7 +277,7 @@ extension OnboardingView {
     /// the user may save it anyway.
     func checkAndSaveKey() {
         guard chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
-        let provider = chosen.name, key = keyDraft.value
+        let provider = chosen.name, key = keyDraft.value, rev = keyDraft.revision
         keyCheck = .checking
         Task { @MainActor in
             // Where the brain will send this key: a custom base URL (a gateway) when one is set.
@@ -280,17 +285,25 @@ extension OnboardingView {
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)
-            guard state.provider == provider, keyDraft.value == key else { return }  // changed meanwhile
+            // A response for a key the user has since edited (even to the same
+            // text) is stale: leave the phase alone so a retry stays possible.
+            guard state.provider == provider, keyDraft.value == key, keyDraft.revision == rev else {
+                if keyCheck == .checking { keyCheck = .idle }
+                return
+            }
             keyCheck = .done(verdict)
-            if verdict.saves { saveKey() }
+            // A failed Keychain write shows only its error, not the verdict's
+            // "checked and saved" claim.
+            if verdict.saves, !saveKey() { keyCheck = .idle }
         }
     }
 
-    func saveKey() {
-        guard let account = chosen.keyAccount else { return }
-        if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
-            state.keySaved(account: account)
-        }
+    @discardableResult
+    func saveKey() -> Bool {
+        guard let account = chosen.keyAccount else { return false }
+        guard keyDraft.save(using: { KeychainStore.save($0, account: account) }) else { return false }
+        state.keySaved(account: account)
+        return true
     }
 
     /// The key check's network: an ephemeral session (no cookies, no cache).

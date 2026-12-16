@@ -6,10 +6,19 @@ public struct KeychainDraft {
     public var value = ""
     public private(set) var replacing = false
     public private(set) var saveFailed = false
+    /// Bumped on every edit: a key check started earlier is stale when the
+    /// draft's revision no longer matches, even if the text ends up identical.
+    public private(set) var revision = 0
 
     public init() {}
 
     public var canSave: Bool { !trimmedValue.isEmpty }
+
+    /// The field's text changed: a previous save error no longer applies.
+    public mutating func noteEdit() {
+        saveFailed = false
+        revision += 1
+    }
 
     public mutating func beginReplacement() {
         replacing = true
