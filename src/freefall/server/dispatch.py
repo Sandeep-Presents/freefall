@@ -220,8 +220,6 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb == "task":
-            await s.publish_tasks()
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
@@ -396,6 +394,15 @@ class SessionBrain(Brain):
         if context:
             el["dialog"] = context
         return el
+
+    async def _task_cmd(self, cmd):
+        task = await super()._task_cmd(cmd)
+        if task is not None:
+            s = self.executor.s
+            # Stopped tasks are stored as done. An explicit transition supersedes the stop.
+            s.stopped.discard(task.id)
+            await s.publish_tasks()
+        return task
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):

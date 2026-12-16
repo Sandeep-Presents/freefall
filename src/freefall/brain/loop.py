@@ -44,7 +44,7 @@ from ..providers.base import Message, Provider
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
-from ..tasks import TaskStore
+from ..tasks import Task, TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
@@ -906,8 +906,6 @@ class Brain:
             else:
                 active = self.tasks.active()
                 note_task_id = active.id if active else None
-        if cmd.verb == "task":
-            self._task_cmd(cmd)
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
@@ -998,6 +996,8 @@ class Brain:
                     self._skip_stopped(cmd, timing, held)
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
+        if cmd.verb == "task" and res.error is None:
+            await self._task_cmd(cmd)
         if moves_focus(cmd):
             self._note_focus_moved()
         if mouse and res.error is None:
@@ -1125,21 +1125,25 @@ class Brain:
     def _finish_timing(self, timing: ActionTiming) -> None:
         self.timings.append(timing)
 
-    def _task_cmd(self, cmd: Command) -> None:
+    async def _task_cmd(self, cmd: Command) -> Task | None:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
             if self.note_task_id is not None and t.status == "active":
                 self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
-        elif op == "activate":
+            return t
+        if op == "activate":
             ok = self.tasks.activate(cmd.args["id"])
             if self.note_task_id is not None and ok:
                 self.note_task_id = ok.id
             self.feedback.append(f"task #{cmd.args['id']} {'activated' if ok else 'not found'}")
-        elif op == "done":
+            return ok
+        if op == "done":
             ok = self.tasks.done(cmd.args["id"])
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
+            return ok
+        return None
 
     def _inspect(self, cmd: Command, frame: Frame) -> None:
         """Crop the region from the newest frame for the next turn, plus AX info."""

@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -20,6 +21,7 @@ from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
+from freefall.types import Frame
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 # A Mac delete shortcut the gate always asks about; the tests using it run as a
@@ -359,6 +361,39 @@ def test_sdk_tools():
             assert not (await c.call_tool("freefall_stop", {})).isError
             assert "stopped" in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text
             assert "hello" in (await c.call_tool("freefall_tasks", {})).content[0].text
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("op, state", [("activate", "active"), ("done", "done")])
+@pytest.mark.parametrize("accepted", [True, False])
+def test_act_on_stopped_task(op, state, accepted):
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"), ws=object())
+        s.emit = AsyncMock()
+        s.request = AsyncMock(return_value={"ok": True} if accepted else {"ok": False, "error": "refused"})
+        try:
+            for title in ("other", "target"):
+                s.current = s.tasks.add(title).id
+                await s.call("stop")
+            other, target = await s.call("tasks")
+            assert other["state"] == target["state"] == "stopped"
+            key = target["task_id"]
+            s.ring.push(Frame(frame()[HEADER.size :], 128, 96, s.clock.now() + 1))
+            s.emit.reset_mock()
+
+            line = f"task {op} {key}"
+            result = await s.call("act", lines=[line])
+            assert result == [f"{line} (ok)" if accepted else f"{line} (error: refused)"]
+            assert s.tasks.get(key).status == (state if accepted else "done")
+            status = await s.call("task_status", id=key)
+            assert status["state"] == (state if accepted else "stopped")
+            tasks = await s.call("tasks")
+            assert tasks == [other, status]
+            updates = [c.kwargs for c in s.emit.await_args_list if c.args == ("task.updated",)]
+            assert updates == ([status] if accepted else [])
+        finally:
+            await s.close()
 
     asyncio.run(run())
 
