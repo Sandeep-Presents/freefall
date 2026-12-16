@@ -207,13 +207,13 @@ class GeminiTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        parts = [
-            part.get("text", "")
-            for cand in resp.json().get("candidates", [])
-            for part in cand.get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
-        ]
-        return "".join(parts).strip()
+        # Candidates are alternative transcripts. Only parts within one answer belong together.
+        for candidate in resp.json().get("candidates") or []:
+            parts = candidate.get("content", {}).get("parts", [])
+            text = "".join(part["text"] for part in parts if part.get("text") and not part.get("thought")).strip()
+            if text:
+                return text
+        return ""
 
 
 class LocalURLError(ValueError):
