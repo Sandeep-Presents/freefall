@@ -366,7 +366,19 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
+        // The portal stream starts asynchronously: the first buffer can
+        // land seconds after the session opens (dialog, negotiation, first
+        // damage). Wait for it instead of failing the whole run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let f = loop {
+            if let Some(f) = self.frames.latest() {
+                break f;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("no frame from the compositor yet".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
         let bounds = self.bounds().ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {

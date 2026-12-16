@@ -42,6 +42,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod mic;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
@@ -99,14 +101,128 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    if a.resident {
+        return run_resident(a, output);
+    }
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        audio: a.mic.then(|| -> Box<dyn freefall_client_core::backend::AudioCapture> {
+            Box::new(mic::PwCatCapture::new(a.talk_seconds, a.mic_target.clone()))
+        }),
+        voice_out: a.mic.then(mic::voice_playback),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// Resident hold-to-talk state, set from signal handlers. The compositor
+/// key binding is the button: key down sends SIGUSR1, key up sends
+/// SIGUSR2 (for example Hyprland `bind`/`bindr` running
+/// `pkill -USR1 -x freefall-linux`). Initialized on the main thread
+/// before handlers are installed.
+#[cfg(target_os = "linux")]
+static PRESS: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+#[cfg(target_os = "linux")]
+static RELEASED: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+#[cfg(target_os = "linux")]
+static QUIT: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_press(_sig: i32) {
+    PRESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_release(_sig: i32) {
+    RELEASED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_quit(_sig: i32) {
+    QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Desktop notification for the lines a detached resident user must see
+/// (listening prompt, spoken replies). Best effort only.
+#[cfg(target_os = "linux")]
+fn notify(line: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "Freefall", line])
+        .status();
+}
+
+/// Resident mode: stay alive, one session per key press. The microphone
+/// opens the moment the press lands and buffers while the session
+/// connects, so hold-to-talk loses no speech. A failed turn is reported
+/// and the loop waits for the next press; SIGINT/SIGTERM ends it between
+/// turns.
+#[cfg(target_os = "linux")]
+fn run_resident(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    // Force the flag allocations on this thread, then install handlers.
+    PRESS.store(false, Ordering::SeqCst);
+    RELEASED.store(false, Ordering::SeqCst);
+    QUIT.store(false, Ordering::SeqCst);
+    unsafe {
+        libc::signal(libc::SIGUSR1, on_press as *const () as usize);
+        libc::signal(libc::SIGUSR2, on_release as *const () as usize);
+        libc::signal(libc::SIGINT, on_quit as *const () as usize);
+        libc::signal(libc::SIGTERM, on_quit as *const () as usize);
+    }
+    output("resident: ready, hold your talk key to speak".into());
+    notify("Freefall ready: hold your talk key and speak");
+    loop {
+        loop {
+            if QUIT.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if PRESS.swap(false, Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        RELEASED.store(false, Ordering::SeqCst);
+        let mut cap = mic::GatedCapture::new(RELEASED.clone(), a.mic_target.clone());
+        if let Err(e) = cap.begin() {
+            output(format!("error: {e}"));
+            notify(&format!("Freefall: {e}"));
+            continue;
+        }
+        let turn = (|| -> Result<(), String> {
+            let real = real_backends(a.mode, a.private.as_deref())?;
+            let monitor = require_monitor(a.mode, real.monitor)?;
+            let hooks = RunHooks {
+                target: real.target.unwrap_or(FAKE_TARGET),
+                user_events: user_monitor(monitor),
+                audio: Some(Box::new(cap) as Box<dyn freefall_client_core::backend::AudioCapture>),
+                voice_out: Some(mic::voice_playback()),
+            };
+            runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, |line: String| {
+                if line.starts_with("say:") || line.starts_with("listening:") {
+                    notify(&line);
+                }
+                output(line);
+            })
+        })();
+        if let Err(e) = turn {
+            output(format!("error: {e}"));
+            notify(&format!("Freefall: {e}"));
+        }
+        if QUIT.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_resident(_a: &Args, _output: impl FnMut(String)) -> Result<(), String> {
+    Err("--resident hold-to-talk is implemented on Linux only".into())
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and

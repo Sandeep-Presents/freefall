@@ -12,7 +12,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::backend::Backends;
+use std::sync::mpsc::SyncSender;
+
+use crate::backend::{AudioCapture, Backends};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -23,6 +25,10 @@ use crate::transport::{Transport, WsTransport};
 pub struct Args {
     pub brain: String,
     pub text: Option<String>,
+    pub mic: bool,
+    pub mic_target: Option<String>,
+    pub talk_seconds: u64,
+    pub resident: bool,
     pub mode: Mode,
     pub private: Option<String>,
     pub fake: bool,
@@ -33,6 +39,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
+        mic: false,
+        mic_target: None,
+        talk_seconds: 5,
+        resident: false,
         mode: Mode::DryRun,
         private: None,
         fake: false,
@@ -44,6 +54,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
+            "--mic" => a.mic = true,
+            "--resident" => a.resident = true,
+            "--mic-target" => a.mic_target = Some(value()?),
+            "--talk-seconds" => a.talk_seconds = value()?.parse().map_err(|_| "talk-seconds must be a number")?,
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
@@ -66,11 +80,19 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.mic && a.text.is_some() {
+        return Err("--mic and --text are two ways to ask; pick one".into());
+    }
+    if a.resident && !a.mic {
+        return Err("--resident is hold-to-talk; it needs --mic".into());
+    }
+    if a.mic && !a.resident && a.talk_seconds == 0 {
+        return Err("--talk-seconds must be at least 1".into());
+    }
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --mic [--talk-seconds N | --resident]] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -126,6 +148,11 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Microphone capture for `--mic` (PCM16 24 kHz mono chunks).
+    /// None: this binary has no audio backend.
+    pub audio: Option<Box<dyn AudioCapture>>,
+    /// Playback sink for the brain's spoken replies (PCM16 chunks).
+    pub voice_out: Option<SyncSender<Vec<u8>>>,
 }
 
 impl RunHooks {
@@ -134,6 +161,8 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            audio: None,
+            voice_out: None,
         }
     }
 }
@@ -162,7 +191,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || a.mic) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -185,18 +214,44 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let RunHooks {
+        target: _,
+        user_events,
+        mut audio,
+        voice_out,
+    } = hooks;
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
-    c.set_user_monitor(hooks.user_events);
+    c.set_user_monitor(user_events);
+    if let Some(tx) = voice_out {
+        c.set_voice_sink(tx);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let outcome = match &a.text {
-        None => Ok(()), // a connection check
-        Some(text) => {
-            c.send_text(text)?;
-            let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+    let outcome = if a.mic {
+        match audio.as_mut() {
+            None => Err("--mic needs an audio backend, and this build has none".into()),
+            Some(source) => {
+                if a.resident {
+                    output("listening: speak now (release to send)".into());
+                } else {
+                    output(format!("listening: speak now ({}s of talk time)", a.talk_seconds));
+                }
+                talk(&mut c, source.as_mut()).and_then(|_| {
+                    let start = Instant::now();
+                    wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+                })
+            }
+        }
+    } else {
+        match &a.text {
+            None => Ok(()), // a connection check
+            Some(text) => {
+                c.send_text(text)?;
+                let start = Instant::now();
+                wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            }
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -220,6 +275,30 @@ pub fn run_with_output(
         output(format!("released: {}", released.join(", ")));
     }
     outcome
+}
+
+/// Stream one push-to-talk utterance: microphone chunks go to the brain
+/// as AudioIn frames while brain messages are still pumped (spoken
+/// replies, a stop), then `input.audio.end` hands the buffered audio to
+/// the brain's transcriber. The source decides when the talk window ends
+/// (`Ok(None)`); Esc twice ends it early like any other stop.
+fn talk<T: Transport>(c: &mut Client<T>, source: &mut dyn AudioCapture) -> Result<(), String> {
+    loop {
+        c.poll_user()?;
+        if c.stopped() {
+            break;
+        }
+        match source.next_chunk()? {
+            Some(pcm) if !pcm.is_empty() => c.send_audio_chunk(&pcm)?,
+            Some(_) => {}
+            None => break,
+        }
+        c.pump(Duration::ZERO)?;
+        if c.stopped() {
+            break;
+        }
+    }
+    c.send_audio_end()
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -323,6 +402,10 @@ mod tests {
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
+        let mic = parse_args(&s(&["--mic", "--talk-seconds", "7"])).unwrap();
+        assert!((mic.mic, mic.talk_seconds) == (true, 7));
+        assert!(parse_args(&s(&["--mic", "--text", "hi"])).is_err());
+        assert!(parse_args(&s(&["--mic", "--talk-seconds", "0"])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());

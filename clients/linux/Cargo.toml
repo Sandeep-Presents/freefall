@@ -24,6 +24,8 @@ jpeg-encoder = "=0.6.1"
 
 # Every dependency is pinned exactly; Cargo.lock fixes the transitive ones.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Signal handlers for resident hold-to-talk (SIGUSR1/SIGUSR2).
+libc = "=0.2.191"
 # X11 (window list, root and Composite capture, Damage, XTest, XInput2), pure Rust.
 x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "damage", "randr", "xinput", "xtest"] }
 # AT-SPI and the xdg-desktop-portal over D-Bus, pure Rust, blocking API.

@@ -38,7 +38,27 @@ consent flow, so the headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT | --mic [--mic-target NODE] [--talk-seconds N | --resident]] [--mode dry-run|background|guide] [--private NAME|pid:N]
+```
+
+With `--mic` the request is spoken instead of typed: the client records
+PCM16 24 kHz mono with PipeWire's `pw-cat` for the talk window (default
+5 s; `--mic-target` names a non-default source node), streams it to the
+brain as AudioIn frames, and ends with `input.audio.end` so the brain's
+configured STT transcribes it. The brain's spoken replies play back
+through `pw-cat --playback`. No audio dependency is added: a missing
+`pw-cat` is a named error.
+
+`--mic --resident` stays running as a hold-to-talk assistant instead of
+a one-shot: a compositor key binding is the button — key down sends
+SIGUSR1, key up ends the utterance with SIGUSR2. The microphone opens on
+key down and buffers while the session connects, so no speech is lost;
+each press is one session, and spoken replies also appear as desktop
+notifications. Hyprland example:
+
+```
+bind  = SUPER, V, exec, pkill -USR1 -x freefall-linux
+bindr = SUPER, V, exec, pkill -USR2 -x freefall-linux
 ```
 
 | Part | X11 | Wayland |

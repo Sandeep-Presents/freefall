@@ -6,6 +6,7 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -60,6 +61,10 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
+    /// Agent-voice playback sink (PCM16 24 kHz mono chunks), when the OS
+    /// binary provides one. Without it VoiceOut frames are dropped.
+    voice_tx: Option<SyncSender<Vec<u8>>>,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -95,6 +100,8 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
+            voice_tx: None,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -180,6 +187,24 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Hand the client a playback sink for the brain's spoken replies.
+    pub fn set_voice_sink(&mut self, tx: SyncSender<Vec<u8>>) {
+        self.voice_tx = Some(tx);
+    }
+
+    /// One chunk of push-to-talk microphone audio (PCM16 24 kHz mono).
+    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq += 1;
+        let seq = self.audio_seq;
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm))
+    }
+
+    /// The talk keys came up: the brain transcribes what it buffered.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -291,7 +316,15 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(frame)) => {
+                // Agent voice: hand PCM to the OS playback sink if any.
+                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&frame)
+                    && let Some(tx) = &self.voice_tx
+                {
+                    let _ = tx.try_send(pcm.to_vec());
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };

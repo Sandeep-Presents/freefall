@@ -83,6 +83,13 @@ pub trait Input {
     }
 }
 
+/// Microphone capture for push-to-talk: PCM16 24 kHz mono chunks (the
+/// brain's AudioIn wire format). `Ok(None)` ends the utterance. The brain
+/// transcribes; the client never interprets speech.
+pub trait AudioCapture {
+    fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
