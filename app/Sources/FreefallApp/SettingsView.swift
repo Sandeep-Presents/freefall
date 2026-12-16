@@ -511,7 +511,10 @@ struct SettingsView: View {
             }
             TextField("Note", text: $noteText, prompt: Text("One line, up to 200 characters"))
             Button("Add note") {
-                appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
+                let app = noteApp, note = noteText
+                appNotes.add(app: app, note: note) { ok in
+                    if ok, noteApp == app, noteText == note { noteText = "" }
+                }
             }
             .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
             if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
