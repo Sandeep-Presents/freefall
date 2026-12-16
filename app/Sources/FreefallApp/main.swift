@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$iconOnlyWhenIdle)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -222,24 +222,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.brain.stop()  // only stops a brain this app started
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// Keep the sharing details available even when the idle title is hidden.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
+        let showTitle = state.showsMenuBarTitle
+        item.length = showTitle ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        // Setting an empty title can reset the button's image position.
+        b.title = showTitle ? " " + state.menuBarTitle : ""
+        b.imagePosition = showTitle ? .imageLeading : .imageOnly
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
             b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }

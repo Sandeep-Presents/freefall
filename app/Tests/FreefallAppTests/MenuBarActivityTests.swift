@@ -1,3 +1,4 @@
+import Foundation
 import FreefallClient
 import Testing
 @testable import FreefallApp
@@ -29,4 +30,48 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(closed.displayLabel == .paused)
     #expect(!closed.isActive)
     #expect(open.isActive)
+}
+
+@MainActor
+@Test func iconOnlyWhenIdleIsOptInAndPersists() throws {
+    let suite = "ai.freefall.tests.menu-bar.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    #expect(!state.showsMenuBarTitle)
+    state.status = .connected
+    #expect(state.showsMenuBarTitle)
+    state.iconOnlyWhenIdle = true
+    #expect(!state.showsMenuBarTitle)
+
+    let restored = AppState(store: store)
+    restored.status = .connected
+    #expect(!restored.showsMenuBarTitle)
+    restored.iconOnlyWhenIdle = false
+    #expect(restored.showsMenuBarTitle)
+    #expect(!AppState(store: store).iconOnlyWhenIdle)
+}
+
+@MainActor
+@Test func idleIconRestoresTheTitleForTasksAndMicrophoneUse() throws {
+    let suite = "ai.freefall.tests.menu-bar.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.status = .connected
+    state.iconOnlyWhenIdle = true
+    for label in [BuddyState.thinking, .working, .waiting] {
+        state.label = label
+        #expect(state.showsMenuBarTitle)
+    }
+    state.label = .listening
+    #expect(!state.showsMenuBarTitle)
+    state.listening = true
+    #expect(state.showsMenuBarTitle)
+    state.listening = false
+    #expect(!state.showsMenuBarTitle)
+    state.live = true
+    #expect(state.showsMenuBarTitle)
+    state.live = false
+    #expect(!state.showsMenuBarTitle)
 }

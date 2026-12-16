@@ -86,6 +86,15 @@ struct SettingsView: View {
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
+            Section(header: FormHeader("Menu bar")) {
+                Toggle(isOn: $state.iconOnlyWhenIdle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Icon only when idle")
+                        Text("Hover over the icon for sharing details. The label returns during tasks, push to talk and Live.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
