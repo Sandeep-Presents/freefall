@@ -1686,8 +1686,27 @@ def cmd_mcp(args):
     run(args.http)
 
 
+def _argv_text(argv: list[str]) -> list[str]:
+    """The arguments as text, undoing the locale's lossy decode of argv bytes.
+
+    POSIX hands a program argv bytes decoded with the locale encoding: latin-1
+    on a Latin-1 terminal, ASCII with surrogateescape when the locale is C. A
+    UTF-8 note typed there arrives as mojibake or surrogates. Encode the text
+    back to its bytes and decode those as UTF-8 when that is valid, which
+    recovers the note; otherwise keep what the locale gave (a real Latin-1
+    argument stays as it was typed).
+    """
+    out = []
+    for arg in argv:
+        try:
+            out.append(os.fsencode(arg).decode("utf-8"))
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            out.append(arg)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_argv_text(sys.argv[1:] if argv is None else argv))
     try:
         return int(args.func(args) or 0)
     except ConfigError as exc:
