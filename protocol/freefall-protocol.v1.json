@@ -375,6 +375,9 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "budget_usd": {"type": "number", "minimum": 0},
+        "daily_usd": {"type": ["number", "null"], "minimum": 0},
+        "spend_day": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
@@ -478,6 +481,9 @@
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
         "title": {"type": "string"},
+        "planner_usd": {"type": ["number", "null"], "minimum": 0},
+        "daily_usd": {"type": ["number", "null"], "minimum": 0},
+        "spend_day": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}

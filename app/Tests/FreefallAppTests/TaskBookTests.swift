@@ -56,6 +56,17 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
 
+@Test func plannerSpendSurvivesHistoryAndUnknownIsNotZero() throws {
+    let json = #"{"task_id":2,"title":"Demo","state":"active","planner_usd":0.001,"daily_usd":null,"spend_day":"2026-12-15"}"#
+    let event = try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8))
+    var tasks: [TaskRecord] = []
+    TaskBook.update(event, session: "s", mode: "guide", in: &tasks)
+    let stored = try JSONDecoder().decode([TaskRecord].self, from: JSONEncoder().encode(tasks))
+    #expect(stored.first?.spendSummary == "Planner ≈ <$0.01  ·  2026-12-15 ≈ unknown")
+    TaskBook.update(TaskUpdated(taskID: "2", state: "done", title: "Demo"), session: "s", mode: "guide", in: &tasks)
+    #expect(tasks.first?.spendSummary == stored.first?.spendSummary)
+}
+
 @Test func taskHistoryRetainsOnlyNewestFinishedRunsWithoutDroppingPendingRuns() {
     let start = Date(timeIntervalSince1970: 1000)
     var tasks = (1...200).map { number in

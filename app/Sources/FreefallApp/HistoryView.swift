@@ -81,6 +81,7 @@ struct HistoryView: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t.title).font(T.title).foregroundStyle(P.ink)
+                    if let summary = t.spendSummary { Text(summary).font(T.callout).foregroundStyle(P.ink2) }
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
                 }
                 if !t.notes.isEmpty {

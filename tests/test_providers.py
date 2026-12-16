@@ -97,7 +97,10 @@ def test_openrouter_and_compatible(mock, monkeypatch):
         lambda r: sse(
             [
                 {"choices": [{"delta": {"content": "wait 5"}}]},
-                {"choices": [{"delta": {"content": "\n"}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+                {
+                    "choices": [{"delta": {"content": "\n"}}],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 2, "cost": 0.00032},
+                },
             ]
         )
     )
@@ -109,8 +112,10 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
+    assert p.timing.reported_cost_usd == 0.00032
     local = get_provider("ollama:llava", cfg)
     collect(local, images=())
+    assert local.timing.reported_cost_usd is None
     assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
     assert "authorization" not in seen[1].headers
 

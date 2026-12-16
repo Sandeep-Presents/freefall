@@ -74,6 +74,7 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
+        "daily_budget_usd",
         "base_urls",
         "keys",
         "key_envs",
@@ -277,6 +278,7 @@ class Config:
     reasoning_effort: str = ""
 
     # storage
+    daily_budget_usd: float = 0.0  # hosted planner only, zero disables the prompt
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
@@ -507,6 +509,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if not math.isfinite(cfg.daily_budget_usd) or cfg.daily_budget_usd < 0:
+        raise ConfigError("daily_budget_usd must be finite and nonnegative")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

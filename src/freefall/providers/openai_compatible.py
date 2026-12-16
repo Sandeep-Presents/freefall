@@ -3,6 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import math
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -114,6 +115,10 @@ class OpenAICompatibleProvider:
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+                if self.vendor == "openrouter":
+                    cost = usage.get("cost")
+                    if type(cost) in (int, float) and 0 <= cost < 1e9 and math.isfinite(cost):
+                        self.timing.reported_cost_usd = cost
         self.timing.mark_done()
 
 

@@ -183,6 +183,16 @@ struct SettingsView: View {
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            LabeledContent("Daily planner budget (USD)") {
+                TextField("Off", value: $state.dailyBudget, format: .number)
+                    .frame(width: 90).textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        state.dailyBudget = max(0, state.dailyBudget)
+                        state.brainSettingsChanged()
+                    }
+            }
+            Text("Press Return to restart the app-managed brain. Zero uses its default. Estimated planner turns only, excluding voice and live calls. Unknown costs ask for approval when a budget is set.")
+                .font(T.callout).foregroundStyle(P.ink2)
             ChatGPTPlanRow(state: state)
         }
     }

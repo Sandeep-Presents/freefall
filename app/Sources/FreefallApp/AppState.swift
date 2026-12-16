@@ -31,6 +31,18 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var started: Date
     var ended: Date?
     var mode: String
+    var plannerUSD: Double?
+    var dailyUSD: Double?
+    var spendDay: String?
+    var spendSummary: String? {
+        guard let day = spendDay else { return nil }
+        func amount(_ value: Double?) -> String {
+            guard let value, value.isFinite, value >= 0 else { return "unknown" }
+            if value > 0 && value < 0.01 { return "<$0.01" }
+            return String(format: "$%.2f", value)
+        }
+        return "Planner ≈ \(amount(plannerUSD))  ·  \(day) ≈ \(amount(dailyUSD))"
+    }
     var notes: [String] = []
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
@@ -59,12 +71,18 @@ enum TaskBook {
         if let i = tasks.firstIndex(where: { $0.run == key }) {
             tasks[i].state = t.state
             tasks[i].title = t.title
+            if let day = t.spend_day {
+                tasks[i].plannerUSD = t.planner_usd
+                tasks[i].dailyUSD = t.daily_usd
+                tasks[i].spendDay = day
+            }
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+                                    mode: mode, plannerUSD: t.planner_usd, dailyUSD: t.daily_usd,
+                                    spendDay: t.spend_day, notes: t.notes ?? []), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)
     }
@@ -151,6 +169,16 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    @Published var sessionBudget: Double?
+    @Published var sessionSpend: Double?
+    @Published var sessionDay: String?
+    var budgetSummary: String? {
+        guard let limit = sessionBudget, limit > 0, let day = sessionDay else { return nil }
+        let spent = sessionSpend.map { String(format: "$%.2f", $0) } ?? "unknown"
+        let cap = String(format: limit < 0.01 ? "$%.6f" : "$%.2f", limit)
+        return "Planner · \(day) ≈ \(spent) of \(cap)"
+    }
+    @Published var dailyBudget: Double { didSet { defaults.set(dailyBudget, forKey: "dailyBudget") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
@@ -389,6 +417,7 @@ final class AppState: ObservableObject {
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
+        dailyBudget = d.double(forKey: "dailyBudget")
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
@@ -593,6 +622,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        sessionBudget = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
@@ -616,6 +646,8 @@ final class AppState: ObservableObject {
             return
         }
         brainNote = brain.running ? nil : "Starting the brain"
+        brain.baseEnvironment["FREEFALL_DAILY_BUDGET_USD"] = dailyBudget > 0
+            ? String(dailyBudget) : ProcessInfo.processInfo.environment["FREEFALL_DAILY_BUDGET_USD"]
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
@@ -769,6 +801,9 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
+            self.sessionBudget = created.budget_usd
+            self.sessionSpend = created.daily_usd
+            self.sessionDay = created.spend_day
             self.brainReportsVoiceLocal = created.voice_local
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
@@ -1100,6 +1135,10 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        if let day = t.spend_day, t.state == "active" || current?.run == TaskBook.run(session: brainSession, task: t.task_id) {
+            sessionDay = day
+            sessionSpend = t.daily_usd
+        }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),

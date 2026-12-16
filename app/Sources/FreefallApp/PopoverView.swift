@@ -36,6 +36,9 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if let budget = state.budgetSummary {
+                Text(budget).font(T.caption).foregroundStyle(P.ink2).padding(.bottom, 6)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -282,6 +285,7 @@ struct PopoverView: View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeader(text: "Now")
+                if let summary = t.spendSummary { Text(summary).font(T.caption).foregroundStyle(P.ink2) }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
@@ -339,6 +343,9 @@ struct PopoverView: View {
             SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
             if state.recent.isEmpty {
                 Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
+            }
+            if let summary = state.recent.first?.spendSummary {
+                Text(summary).font(T.caption).foregroundStyle(P.ink2)
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {

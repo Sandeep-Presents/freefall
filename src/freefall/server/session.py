@@ -30,6 +30,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..spend import DailySpend
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -186,6 +187,8 @@ def failure_message(result) -> str:
         # text the model typed: never echoed to the overlay, History or log.
         text = "Stopped: the same actions kept repeating without progress"
     elif result.status == "stopped":
+        if result.summary == "Daily budget: turn declined":
+            return result.summary
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
         text = "Task ended without verification" + (f": {reason}" if reason else "")
@@ -240,6 +243,8 @@ class Session:
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
+        self.spend = {}
+
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -437,8 +442,12 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        day, daily = DailySpend(self.cfg.data_dir).current()
         await self.emit(
             "session.created",
+            spend_day=day,
+            daily_usd=daily,
+            budget_usd=self.cfg.daily_budget_usd,
             session=self.id,
             brain="freefall/0.2",
             provider=self.cfg.provider,
@@ -796,6 +805,7 @@ class Session:
             title=t.title,
             state="stopped" if t.id in self.stopped else t.status,
             notes=self.tasks.notes(t.id),
+            **self.spend.get(t.id, {}),
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
             origin="user" if t.id in self.user_tasks else "model",

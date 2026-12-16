@@ -221,6 +221,10 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+**Daily planner budget.** In Settings > Models, enter a USD amount and press Return to restart the app-managed brain. Zero restores the server default. For a brain you run yourself, set `FREEFALL_DAILY_BUDGET_USD` before starting it (zero disables prompts). The popover shows estimated daily spend and the limit. If a turn could exceed it or the price is unknown, Freefall asks before calling the planner. Approval covers one turn. Declining or timing out stops the task.
+
+The estimate excludes Live, voice, decision calls and standalone CLI runs. Actual charges can differ. Sessions sharing a data directory share a local `planner-spend.sqlite` ledger of random turn IDs, local dates and amounts. A turn counts toward the day it starts, even across midnight.
+
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:

@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -516,3 +518,46 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+@pytest.mark.parametrize("last,expected,total", [(None, None, None), (20, 0.000030, 0.000045)])
+def test_planner_cost_uses_reported_tokens_and_preserves_unknown(last, expected, total):
+    brain, provider, _, _ = make(['note "first"\n', 'done "ok"\n'])
+    provider.name = "openai:gpt-6-luna"
+    original = provider.stream
+    usage = iter([(100, 10), (200, last)])
+
+    async def stream(*args, **kwargs):
+        async for chunk in original(*args, **kwargs):
+            yield chunk
+        provider.timing.input_tokens, provider.timing.output_tokens = next(usage)
+
+    provider.stream = stream
+    events = []
+    brain._log = lambda kind, **fields: events.append((kind, fields))
+    asyncio.run(brain.run("test"))
+    turns = [e for kind, e in events if kind == "turn_done"]
+    assert [e["planner_cost_usd"] for e in turns] == [0.000015, expected]
+    assert events[-1][0] == "run_done"
+    assert events[-1][1]["planner_cost_usd"] == total
+
+
+def test_planner_cost_missing_invalid_and_unpriced_usage():
+    from freefall.pricing import planner_cost_usd
+
+    assert planner_cost_usd("fake:demo", None, None) == 0
+    assert planner_cost_usd("gemini:gemini-3.5-flash-lite", 100, 20) == 0.00008
+    assert planner_cost_usd("openai:unknown", 10, 10) is None
+    assert planner_cost_usd("openrouter:gpt-6-luna", 10, 10) is None
+    for invalid in (None, -1, "3", True, 0.5):
+        assert planner_cost_usd("openai:gpt-6-luna", invalid, 10) is None
+
+
+def test_local_planner_is_free_only_on_loopback():
+    from freefall.pricing import planner_cost_usd
+
+    for vendor in ("ollama", "lmstudio", "vllm"):
+        spec = f"{vendor}:demo"
+        assert planner_cost_usd(spec, None, None, base_url="http://localhost:8000") == 0
+        assert planner_cost_usd(spec, 50, 50, base_url="https://remote.example") is None
+    assert planner_cost_usd("ollama:demo-cloud", 50, 50, base_url="http://127.0.0.1") is None
