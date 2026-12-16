@@ -13,6 +13,7 @@ import hmac
 import itertools
 import json
 import logging
+import math
 import os
 import secrets
 import struct
@@ -23,7 +24,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from .dispatch import DryRunOnly, MissingKey
+from .dispatch import MAX_COMMAND_TIMEOUT_S, DryRunOnly, MissingKey
 from .session import Session
 
 
@@ -249,10 +250,26 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+# Loopback WebSocket keepalive: websockets defaults to a 20 s ping timeout,
+# which would drop a synchronous Rust client mid-command while Windows Drive
+# paces a 2,000-character `type` line at 15 ms/char (~32 s, public #939). Keep
+# it at least as long as the longest command wait; crashed local peers still
+# close TCP immediately on loopback.
+WS_PING_TIMEOUT_S = max(20, math.ceil(MAX_COMMAND_TIMEOUT_S))
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        ping_timeout=WS_PING_TIMEOUT_S,
+        logger=ws_logger(),
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

@@ -12,8 +12,18 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MAX_TYPE_CHARS,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+)
 from ..elements import _clean_text
+from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -34,6 +44,24 @@ def target(cmd, frame):
 
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
+
+COMMAND_TIMEOUT_S = 30.0
+# Windows Drive types one character per SendInput call with a 15 ms pause at
+# every length (public #939). Add that pacing budget on top of the 30 s wait so
+# a 2,000-character line (~32 s wall time) finishes without timing out while
+# every other command keeps the 30 s wait.
+WINDOWS_DRIVE_TYPE_GAP_S = 0.015
+MAX_COMMAND_TIMEOUT_S = COMMAND_TIMEOUT_S + (MAX_TYPE_CHARS - 1) * WINDOWS_DRIVE_TYPE_GAP_S
+
+
+def command_timeout_s(cmd: Command, mode: str, platform: str | None) -> float:
+    """How long the brain waits for the client to acknowledge `cmd`."""
+    if cmd.verb == "type" and mode == "drive" and resolve_platform(platform) == "windows":
+        text = cmd.args.get("text", "")
+        chars = min(len(text.replace("\r\n", "\n")), MAX_TYPE_CHARS) if isinstance(text, str) else 0
+        if chars > 1:
+            return COMMAND_TIMEOUT_S + (chars - 1) * WINDOWS_DRIVE_TYPE_GAP_S
+    return COMMAND_TIMEOUT_S
 
 
 def crop_png(frame, a):
@@ -287,7 +315,8 @@ class WireSink(Executor):
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         s.sent_cmd_id = s.cmd_id
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        timeout = command_timeout_s(cmd, s.mode, getattr(s, "platform", None))
+        reply = await s.request(s.cmd_id, "computer.commands", timeout, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
