@@ -172,6 +172,19 @@ freefall doctor --stt whisper-local --stt-language es   # does the local server 
 
 Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
 
+**Foundry Local (Python source CLI, not the text-only Windows MSI client).** Tested on Windows ARM64 with [Foundry Local CLI 0.14.0 preview](https://github.com/microsoft/Foundry-Local/releases/tag/cli-preview-0.14.0). This version expects a local filename instead of the default multipart upload. The `foundry` format writes each audio segment to a temporary WAV, sends its path to the daemon on the same computer and removes the file after the request. Use a private local temp folder. First-time downloads need internet.
+
+In PowerShell, run `foundry server start`, `foundry model download whisper-tiny` and `foundry model load whisper-tiny`. Check `foundry server status` for the **Public Catalog API** on literal loopback and `foundry model list --type speech --loaded -v` for the full **Model ID** (including its version). Replace both placeholders below; recheck the port after a restart.
+
+```powershell
+$env:FREEFALL_WHISPER_LOCAL_BASE_URL = 'http://127.0.0.1:PORT/v1'
+$env:FREEFALL_WHISPER_LOCAL_FORMAT = 'foundry'
+python -m freefall run --dry-run --provider fake:demo --decider local --stt 'whisper-local:MODEL_ID' `
+  --stt-language en --voice-file .\tests\fixtures\voice\en_open_type.wav
+```
+
+Look for `voice final:` with “Open the notes fixture and type hello.” Dry-run still captures the screen; this example uses a fake planner and local decider. Local transcription alone does not keep screenshots or the transcript away from hosted models. For other Whisper servers, unset `FREEFALL_WHISPER_LOCAL_FORMAT` or set it to `multipart` and restore their base URL.
+
 Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.freefall/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
 
 ```bash

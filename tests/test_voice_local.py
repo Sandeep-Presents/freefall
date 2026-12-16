@@ -292,6 +292,63 @@ def test_local_transcription_sends_language_and_16k_audio_and_no_key(offline, wh
     assert offline == []  # nothing tried to leave the machine
 
 
+def test_foundry_format_requires_trusted_opt_in(tmp_path, monkeypatch):
+    from freefall import config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "CONFIG_PATHS", [config.CWD_CONFIG])
+    monkeypatch.delenv("FREEFALL_WHISPER_LOCAL_FORMAT", raising=False)
+    config.CWD_CONFIG.write_text('whisper_local_format = "foundry"\n')
+    assert config.load_config().whisper_local_format == "multipart"
+    assert config.load_config(config.CWD_CONFIG).whisper_local_format == "foundry"
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_FORMAT", "unknown")
+    with pytest.raises(config.ConfigError, match="whisper_local_format"):
+        config.load_config()
+
+
+@pytest.mark.parametrize("outcome", ["success", "redirect", "timeout", "cancel"])
+def test_foundry_reads_a_temporary_wav_only_during_the_request(offline, monkeypatch, outcome):
+    from freefall.config import load_config
+
+    paths = []
+
+    def handler(request):
+        assert str(request.url) == "http://127.0.0.1:8764/v1/audio/transcriptions"
+        assert "authorization" not in request.headers
+        body = json.loads(request.content)
+        path = Path(body.pop("filename"))
+        paths.append(path)
+        assert body == {"model": "whisper-test:4", "response_format": "json", "language": "en"}
+        assert path.is_absolute()
+        with wave.open(str(path)) as wav:
+            assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16000, 1, 2)
+            assert wav.getnframes() == 16000
+        if outcome == "redirect":
+            return httpx.Response(307, headers={"location": "http://127.0.0.1:8765/"})
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        if outcome == "cancel":
+            raise asyncio.CancelledError
+        return httpx.Response(200, json={"text": " Open notes."})
+
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://127.0.0.1:8764/v1")
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_FORMAT", "foundry")
+    cfg = load_config(overrides={"stt": "whisper-local:whisper-test:4", "stt_language": "en"})
+    stt = make_stt(cfg.stt, cfg)
+    monkeypatch.setattr(stt, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    call = stt.transcribe(b"\x10\x00" * 24000, 24000)
+    if outcome == "success":
+        assert asyncio.run(call) == "Open notes."
+    elif outcome == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(call)
+    else:
+        with pytest.raises(RuntimeError, match="redirect" if outcome == "redirect" else "ReadTimeout"):
+            asyncio.run(call)
+    (path,) = paths
+    assert not path.exists() and "filename" not in stt.last_request
+
+
 def test_local_transcription_refuses_redirects(offline, monkeypatch):
     target = FakeWhisper()
     bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
