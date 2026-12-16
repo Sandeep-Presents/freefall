@@ -124,11 +124,19 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         )
     )
     try:
-        import sounddevice  # noqa: F401
-
-        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
-    except Exception:
+        import sounddevice
+    except ImportError:
         rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    except (OSError, RuntimeError):
+        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
+    else:
+        try:
+            # Query the same format as mic_chunks without starting a recording.
+            sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16")
+        except Exception:
+            rows.append(("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"))
+        else:
+            rows.append(("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)"))
     return rows
 
 
