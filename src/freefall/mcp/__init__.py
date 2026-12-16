@@ -53,7 +53,18 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+# One deadline for a connected observation or task query, covering the request
+# drain and the response read. A brain that stays connected but never answers
+# must not leave the query pending, and must not be asked again through a local
+# session. Acting, deciding and mode changes are not queries: a confirmation or
+# a batch can legitimately take longer than this.
+QUERY_OPS = frozenset({"observe", "tasks", "task_status"})
+QUERY_TIMEOUT_S = 10
+
+
 class Bridge:
+    query_timeout_s = QUERY_TIMEOUT_S
+
     def __init__(self):
         self.local = None
 
@@ -77,6 +88,12 @@ class Bridge:
             return None
         return reader, writer, token
 
+    @staticmethod
+    async def _exchange(writer, reader):
+        """Send the line already buffered on `writer` and read one response line."""
+        await writer.drain()
+        return json.loads(await reader.readline())
+
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
@@ -95,8 +112,15 @@ class Bridge:
                 request["token"] = token
             try:
                 writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
+                exchange = self._exchange(writer, reader)
+                if op in QUERY_OPS:
+                    try:
+                        async with asyncio.timeout(self.query_timeout_s):
+                            response = await exchange
+                    except TimeoutError:
+                        raise ValueError("Brain control query timed out") from None
+                else:
+                    response = await exchange
             finally:
                 writer.close()
             if token is not None and response.get("error") == "unauthorized":
