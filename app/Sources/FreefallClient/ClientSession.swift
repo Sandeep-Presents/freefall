@@ -163,6 +163,12 @@ public final class ClientSession {
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
 
+    /// Lets an embedding app veto a command after it is parsed and right before
+    /// it runs (main thread). Return nil to run it, or a reason to refuse it: the
+    /// command is then acknowledged as failed with `refused: <reason>` and nothing
+    /// is posted. Runs in addition to the safety gate, never instead of it.
+    public var approve: (WireCommand, Command) -> String? = { _, _ in nil }
+
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
     /// replace it so they never read the real screen.
@@ -983,6 +989,10 @@ public final class ClientSession {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+            return
+        }
+        if let reason = approve(cmd, command) {
+            finish(cmd, ExecOutcome(ok: false, error: "refused: \(reason)", via: "none"))
             return
         }
         if command.element != nil {
