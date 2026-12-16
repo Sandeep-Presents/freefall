@@ -103,6 +103,14 @@ def test_noise_tags_are_not_a_request():
         "멈춰",
         "Стоп!",
         "रुको",
+        "Stop! Stop! Stop! Stop!",
+        "stop " * 12,
+        "Stop it! Stop it!",
+        "Stop! Stop it! Stop now!",
+        "Freefall, stop, stop, stop, stop, please.",
+        "never mind, never mind",
+        "Hör auf! Hör auf!",
+        "停止,停止,停止,停止",
     ],
 )
 def test_stop_words(text):
@@ -122,6 +130,11 @@ def test_stop_words(text):
         "[BLANK_AUDIO]",
         "",
         "Open the notes fixture",
+        "stop stop stop stop the music",
+        "stop it stop it and open Mail",
+        "don't stop, don't stop",
+        "it",
+        "please",
     ],
 )
 def test_not_stop_words(text):
@@ -276,12 +289,12 @@ def test_spoken_stop_when_idle_plans_nothing(lang, offline, whisper, monkeypatch
     assert offline == []
 
 
-@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "esc"])
+@pytest.mark.parametrize("how", ["voice-en", "voice-fr", "voice-ar", "repeated", "esc"])
 def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monkeypatch):  # noqa: F811
     """Check 4: the first command waits for its ack; a spoken "stop" (or Esc
     twice) then ends the task and no later command comes down."""
     as_brain_host(monkeypatch, "macos")
-    lang = how.removeprefix("voice-") if how != "esc" else "en"
+    lang = how.removeprefix("voice-") if how.startswith("voice-") else "en"
     whisper.text = RECORDED[f"{lang}_open_type"]
 
     async def body(c, created, planner):
@@ -292,7 +305,9 @@ def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monk
         if how == "esc":
             await c.send("computer.input.nack", scope="escape", cmd_ids=[], released=[])
         else:
-            whisper.text = RECORDED[f"{lang}_stop"]
+            # "repeated" reuses the recorded "stop" for the speech check; only
+            # the fake transcript differs.
+            whisper.text = "Stop! Stop! Stop! Stop!" if how == "repeated" else RECORDED[f"{lang}_stop"]
             await c.speak(f"{lang}_stop")
         await c.wait(paused, start=mark)
         c.hold.set()

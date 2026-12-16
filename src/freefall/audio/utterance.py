@@ -9,7 +9,8 @@
                             ("stop", "arrête", "توقف" ...): the session stops
                             the running task instead of starting a new one
 
-Stop words are whole utterances only, so "stop the timer" stays a task.
+Stop words are whole utterances only, so "stop the timer" stays a task. They
+can repeat any number of times ("stop! stop! stop it!").
 """
 
 from __future__ import annotations
@@ -127,6 +128,7 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
+_STOP_MAX_WORDS = max(len(w.split()) for w in _STOP_WORDS)
 _POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
@@ -135,8 +137,15 @@ _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
-    if s in _STOP_WORDS:
-        return True
-    # "stop, stop" / "arrête arrête"
-    parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    # One stop phrase, or several in a row: people repeat themselves when the
+    # agent does the wrong thing ("stop stop stop stop", "stop it! stop it!").
+    # Every word must belong to a stop phrase, so "stop stop the music" is a task.
+    words = s.split()
+    ends = {0}  # word counts from the start that are stop phrases only
+    for end in range(1, len(words) + 1):
+        if any(
+            end - n in ends and " ".join(words[end - n : end]) in _STOP_WORDS
+            for n in range(1, min(end, _STOP_MAX_WORDS) + 1)
+        ):
+            ends.add(end)
+    return bool(words) and len(words) in ends
