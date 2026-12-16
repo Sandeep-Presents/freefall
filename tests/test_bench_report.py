@@ -64,3 +64,15 @@ def test_a_run_file_change_shows_on_the_page(report, tmp_path):
     (tmp_path / "speed-baseline.json").write_text(json.dumps(data), encoding="utf-8")
     page = report.render(tmp_path)
     assert "1999-01-01" in page and "| search | " in page and "1234 / 1234" in page
+
+
+def test_the_rerun_command_keeps_non_default_timing(report):
+    """`command()` must reproduce the simulated timings too: a run made with
+    --ttft-ms 50 --jitter 0 is not the same run without them (#856)."""
+    cmd = report.command({"scenario": "answer", "runs": 1, "ttft_ms": 50, "jitter": 0})
+    for flag in ("--ttft-ms 50", "--jitter 0", "--scenario answer", "--runs 1"):
+        assert flag in cmd
+    cmd = report.command({"scenario": "answer", "runs": 30, "ttft_ms": 1200, "jitter": 0.15,
+                          "stt_ms": 300, "decide_ms": 400, "exec_ms": 20, "render_ms": 150,
+                          "ax_ms": 100, "timeout": 30})
+    assert "-ms" not in cmd and "--jitter" not in cmd and "--timeout" not in cmd

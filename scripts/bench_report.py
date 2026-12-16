@@ -175,6 +175,18 @@ def command(args: dict) -> str:
         parts.append(f"--runs {args['runs']}")
     if args.get("seed", 1) != 1:
         parts.append(f"--seed {args['seed']}")
+    for key, flag, default in (
+        ("stt_ms", "--stt-ms", 300),
+        ("ttft_ms", "--ttft-ms", 1200),
+        ("decide_ms", "--decide-ms", 400),
+        ("jitter", "--jitter", 0.15),
+        ("exec_ms", "--exec-ms", 20),
+        ("render_ms", "--render-ms", 150),
+        ("ax_ms", "--ax-ms", 100),
+        ("timeout", "--timeout", 30),
+    ):
+        if args.get(key, default) != default:
+            parts.append(f"{flag} {args[key]:g}")
     if args.get("endpoint", "vad") != "vad":
         parts.append(f"--endpoint {args['endpoint']}")
     return " ".join(parts)
