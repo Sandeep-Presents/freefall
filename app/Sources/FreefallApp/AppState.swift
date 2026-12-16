@@ -809,7 +809,7 @@ final class AppState: ObservableObject {
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }
         }
-        draft = ""
+        if !replay { draft = "" }
     }
 
     // MARK: - First-run dry run
