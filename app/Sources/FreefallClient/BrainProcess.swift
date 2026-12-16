@@ -124,13 +124,10 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
-        let log = logURL
-        // Owner-only log (0600): it never holds keys, but it holds what the brain said.
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        if let h = try? FileHandle(forWritingTo: log) {
-            p.standardOutput = h
-            p.standardError = h
-        }
+        let log = openLog()
+        let stream = log?.handle ?? FileHandle.nullDevice
+        p.standardOutput = stream
+        p.standardError = stream
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
         do {
@@ -149,7 +146,9 @@ public final class BrainProcess {
             if !p.isRunning { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
+        // Earlier launches may have failed for completely different reasons.
+        let output = log.map { logTail(since: $0.start) } ?? ""
+        let tail = BrainLaunch.redact(output, secrets: Array(keys.values))
         stopNow()
         return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
     }
@@ -161,9 +160,36 @@ public final class BrainProcess {
         stdinPipe = nil
     }
 
-    func logTail(bytes: Int = 4000) -> String {
-        guard let d = try? Data(contentsOf: logURL) else { return "" }
-        return String(decoding: d.suffix(bytes), as: UTF8.self)
+    /// Append even when the previous brain is still flushing its last lines.
+    func openLog() -> (handle: FileHandle, start: UInt64)? {
+        let flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let fd = Darwin.open(logURL.path, flags, mode_t(0o600))
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              info.st_uid == geteuid(), info.st_nlink == 1, fchmod(fd, 0o600) == 0 else { return nil }
+        do {
+            let timestamp = ISO8601DateFormatter().string(from: Date())
+            try handle.write(contentsOf: Data("\n--- Brain start \(timestamp) ---\n".utf8))
+            return (handle, try handle.offset())
+        } catch {
+            return nil
+        }
+    }
+
+    func logTail(bytes: Int = 4000, since start: UInt64 = 0) -> String {
+        guard bytes > 0, let handle = try? FileHandle(forReadingFrom: logURL) else { return "" }
+        defer { try? handle.close() }
+        do {
+            let end = try handle.seekToEnd()
+            guard end > start else { return "" }
+            let count = min(UInt64(bytes), end - start)
+            try handle.seek(toOffset: end - count)
+            return String(decoding: try handle.read(upToCount: Int(count)) ?? Data(), as: UTF8.self)
+        } catch {
+            return ""
+        }
     }
 
     func stopNow() {

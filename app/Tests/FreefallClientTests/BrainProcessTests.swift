@@ -89,17 +89,58 @@ import Testing
         #expect(!b.running)
     }
 
-    @Test func brainThatExitsIsExplained() {
+    @Test func restartPreservesPrivateLogAndScopesFailureReason() throws {
+        let b = BrainProcess()
+        b.logURL = scratchLog("restart")
+        defer { try? FileManager.default.removeItem(at: b.logURL) }
+        let first = try #require(b.openLog())
+        try first.handle.write(contentsOf: Data("ModuleNotFoundError: old failure\n".utf8))
+        try first.handle.close()
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: b.logURL.path)
+
+        let next = try #require(b.openLog())
+        #expect(b.logTail(since: next.start).isEmpty)
+        try next.handle.write(contentsOf: Data("Address already in use\n".utf8))
+        try next.handle.close()
+        let log = b.logTail()
+        #expect(log.contains("old failure"))
+        #expect(log.components(separatedBy: "--- Brain start ").count == 3)
+        #expect(b.logTail(bytes: 4) == "use\n")
+        let tail = b.logTail(since: next.start)
+        #expect(BrainLaunch.explain(logTail: tail, port: 8765).contains("Port 8765"))
+        let attrs = try FileManager.default.attributesOfItem(atPath: b.logURL.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+    }
+
+    @Test func brainLogRefusesSymlinks() throws {
+        let b = BrainProcess()
+        b.logURL = scratchLog("link")
+        let target = scratchLog("target")
+        defer {
+            try? FileManager.default.removeItem(at: b.logURL)
+            try? FileManager.default.removeItem(at: target)
+        }
+        try Data("untouched".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: b.logURL, withDestinationURL: target)
+        #expect(b.openLog() == nil)
+        let contents = try String(contentsOf: target, encoding: .utf8)
+        #expect(contents == "untouched")
+    }
+
+    @Test func brainThatExitsIsExplained() throws {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/usr/bin/false")
         b.bundlePath = "/nonexistent/app/build/Freefall.app"
         b.logURL = scratchLog("exits")
+        defer { try? FileManager.default.removeItem(at: b.logURL) }
+        try Data("ModuleNotFoundError: previous launch\n".utf8).write(to: b.logURL)
         b.startTimeout = 5
         guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {
             Issue.record("expected a failure")
             return
         }
         #expect(why.contains("brain.log") || why.hasPrefix("The brain stopped"))
+        #expect(b.logTail().contains("previous launch"))
         #expect(!b.running)
     }
 
