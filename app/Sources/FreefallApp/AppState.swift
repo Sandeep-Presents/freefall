@@ -944,10 +944,56 @@ final class AppState: ObservableObject {
     /// sheet folds each confirmed value into the saved request text, so
     /// replay can reference it by word. Returns false (and keeps the
     /// review open) when nothing portable was recorded.
+    /// Parameters detected in a showing (#139): typed values that are not
+    /// plain words of the request. Name comes from the field label, like
+    /// the brain's `tasks/teach.py`. Pure; tested without a session.
+    static func detectedParameters(_ events: [RecordedEvent], request: String) -> [(name: String, field: String, value: String)] {
+        let words = request.split(separator: " ").map(String.init)
+        var taken: Set<String> = []
+        var out: [(name: String, field: String, value: String)] = []
+        for event in events where event.kind == .type {
+            guard let text = event.text, !text.isEmpty, !words.contains(text),
+                  let label = event.elementLabel, !label.isEmpty else { continue }
+            let cleaned = label.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            var base = cleaned.prefix(3).joined(separator: " ")
+            if base.isEmpty { base = "value" }
+            var name = String(base.prefix(40))
+            if taken.contains(name) {
+                var suffix = 2
+                while taken.contains("\(name) \(suffix)") { suffix += 1 }
+                name = "\(name) \(suffix)"
+            }
+            taken.insert(name)
+            out.append((name, label, text))
+        }
+        return out
+    }
+
+    /// Save with parameters folded in: each confirmed parameter value is
+    /// appended to the saved request (so its type step can reference it
+    /// by word), and the corresponding type event becomes a `type` step
+    /// pointing at that word. Unconfirmed parameters hand off as `plan`.
     @discardableResult
     func saveShowing(name: String, request: String, parameters: [String: String]) -> Bool {
         guard let review = recordingReview else { return false }
-        let words = request.split(separator: " ").map(String.init)
+        var foldedWords = request.split(separator: " ").map(String.init)
+        // Fold each confirmed parameter (by detected name, in detection
+        // order) into the request; remember its word index by name and by
+        // the recorded value it came from.
+        let detected = Self.detectedParameters(review.events, request: request)
+        var indexByName: [String: Int] = [:]
+        var indexByRecordedValue: [String: Int] = [:]
+        for param in detected {
+            guard let value = parameters[param.name]?.trimmingCharacters(in: .whitespaces),
+                  !value.isEmpty, !value.contains(" ") else { continue }
+            foldedWords.append(value)
+            let idx = foldedWords.count  // 1-based
+            indexByName[param.name] = idx
+            if indexByRecordedValue[param.value] == nil { indexByRecordedValue[param.value] = idx }
+        }
+        let words = foldedWords
         var steps: [RoutineStep] = []
         for event in review.events {
             switch event.kind {
@@ -959,8 +1005,8 @@ final class AppState: ObservableObject {
                 }
             case .type:
                 if let text = event.text, let role = event.elementRole, let label = event.elementLabel,
-                   let idx = words.firstIndex(of: text) {
-                    steps.append(RoutineStep(action: "type", role: role, label: label, word: idx + 1))
+                   let idx = indexByRecordedValue[text] ?? words.firstIndex(of: text).map({ $0 + 1 }) {
+                    steps.append(RoutineStep(action: "type", role: role, label: label, word: idx))
                 } else {
                     steps.append(RoutineStep(action: "plan"))
                 }
@@ -970,7 +1016,7 @@ final class AppState: ObservableObject {
         }
         guard !steps.isEmpty, steps.contains(where: { $0.action != "plan" }) else { return false }
         let target = review.events.compactMap(\.app).first ?? ""
-        let plan = RoutinePlan(request: request, target: target, steps: steps)
+        let plan = RoutinePlan(request: words.joined(separator: " "), target: target, steps: steps)
         guard routineStore.save(NamedRoutine(name: name, plan: plan)) else { return false }
         sendRoutines()
         discardRecording()

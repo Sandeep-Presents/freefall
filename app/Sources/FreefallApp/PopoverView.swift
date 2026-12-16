@@ -185,21 +185,11 @@ struct PopoverView: View {
         .accessibilityLabel("Recording your steps. Stop button, or press Escape twice.")
     }
 
-    /// Review sheet content for a finished showing (#139).
+    /// Review sheet content for a finished showing (#139): name it, check
+    /// the request, confirm each detected parameter (folded into the
+    /// saved request so replay can reference it by word).
     func recordingReviewSheet(_ review: AppState.RecordingReview) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Save this showing as a routine?").font(T.headline).foregroundStyle(P.ink)
-            Text("\(review.events.count) steps recorded. Secure-field typing was not recorded. The log stays on this Mac (0600) until you save or discard it.")
-                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
-                Button("Discard") { state.discardRecording() }.buttonStyle(SecondaryButton())
-                Spacer()
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.cutaway.opacity(0.6), lineWidth: 1))
+        RecordingReviewEditor(state: state, review: review)
     }
 
     /// The talk shortcut, in words, right under the field (users asked for a
@@ -386,5 +376,70 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+
+/// Review editor for one finished showing (#139). Owns the name/request/
+/// parameter fields so PopoverView stays a pure function of AppState.
+struct RecordingReviewEditor: View {
+    @ObservedObject var state: AppState
+    var review: AppState.RecordingReview
+    @State var name = ""
+    @State var request = ""
+    @State var params: [String: String] = [:]
+    @State var error: String?
+
+    var detected: [(name: String, field: String, value: String)] {
+        AppState.detectedParameters(review.events, request: request.isEmpty ? "search" : request)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Save this showing as a routine?").font(T.headline).foregroundStyle(P.ink)
+            Text("\(review.events.count) steps recorded. Secure-field typing was not recorded. The log stays on this Mac (0600) until you save or discard it.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            TextField("Routine name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Routine name")
+            TextField("Request (words you can reuse)", text: $request)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Request")
+            if !detected.isEmpty {
+                Text("Values that change per run — confirm each:")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                ForEach(detected, id: \.name) { param in
+                    HStack {
+                        Text(param.name).font(T.body).foregroundStyle(P.ink).frame(width: 110, alignment: .leading)
+                        TextField(param.value, text: Binding(
+                            get: { params[param.name] ?? param.value },
+                            set: { params[param.name] = $0 }
+                        )).textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Parameter \(param.name)")
+                    }
+                }
+            }
+            if let error {
+                Text(error).font(T.callout).foregroundStyle(P.cutaway)
+            }
+            HStack(spacing: 10) {
+                Button("Discard") { state.discardRecording() }.buttonStyle(SecondaryButton())
+                Spacer()
+                Button("Save routine") {
+                    let effective = params.isEmpty ? Dictionary(uniqueKeysWithValues: detected.map { ($0.name, $0.value) }) : params
+                    if state.saveShowing(name: name.isEmpty ? "Showing" : name,
+                                         request: request.isEmpty ? "search" : request,
+                                         parameters: effective) {
+                        error = nil
+                    } else {
+                        error = "Nothing portable to save yet — record a click or a named field first."
+                    }
+                }.buttonStyle(PrimaryButton())
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.cutaway.opacity(0.6), lineWidth: 1))
     }
 }
