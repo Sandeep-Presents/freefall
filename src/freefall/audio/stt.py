@@ -6,6 +6,7 @@
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
   openai-compatible:<model> a local or self-hosted server; the key is optional
+  doubao:<model>          Volcengine Doubao realtime ASR over WebSocket (seed-asr-realtime-2.0)
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
@@ -19,16 +20,20 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
 import math
+import json
 import re
 import time
+import uuid
 import wave
 from typing import Protocol
 
 import httpx
+import websockets
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
@@ -79,7 +84,7 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {"doubao": "Doubao", "openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
 
 
 class MissingSTTKey(RuntimeError):
@@ -361,6 +366,92 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class DoubaoTranscription:
+    """One utterance through Doubao's realtime ASR, which speaks JSON events
+    over WebSocket: session.create, input_audio_buffer.append ..., commit,
+    session.close, then the transcript arrives before session.closed.
+
+    It needs two credentials from the Volcengine speech console: the app ID
+    (DOUBAO_ASR_APP_ID) and the access token (DOUBAO_ASR_ACCESS_TOKEN). The
+    service detects the language itself, so `stt_language` is not sent.
+    """
+
+    rate = 16_000  # the service resamples anything else to 16 kHz anyway
+    chunk_ms = 100  # the protocol asks for 20-100 ms per append
+    min_ms = 300  # a commit with less audio is rejected
+    # Push to talk stops on the last syllable; without trailing silence the
+    # service drops the final word or two ("...新建一条笔记" came back as "...新建一条").
+    tail_ms = 500
+
+    def __init__(self, model: str, app_id: str | None, token: str | None, base_url: str):
+        self.model = model or "seed-asr-realtime-2.0"
+        self.name = f"doubao:{self.model}"
+        self._app_id = app_id
+        self._token = token
+        self.base_url = base_url
+        self.last_ms = 0.0
+
+    @property
+    def key_missing(self) -> bool:
+        return not (self._app_id and self._token)
+
+    @property
+    def url(self) -> str:
+        ws = self.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        return ws + "/speech-to-text/realtime"
+
+    @staticmethod
+    def _event(type_: str, **fields) -> str:
+        return json.dumps({"type": type_, "event_id": str(uuid.uuid4()), **fields})
+
+    def _failure(self, ev: dict) -> RuntimeError:
+        err = ev.get("error") or {}
+        return RuntimeError(f"STT {self.name}: {ev.get('type')} {err.get('code', '')} {str(err.get('message', ''))[:160]}")
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
+        from ..live.base import resample_pcm16
+
+        if rate != self.rate:
+            pcm = resample_pcm16(pcm, rate, self.rate)
+        if len(pcm) < self.rate * 2 * self.min_ms // 1000:
+            return ""
+        pcm += b"\x00\x00" * (self.rate * self.tail_ms // 1000)
+        t0 = time.perf_counter()
+        headers = {"X-Api-App-Key": self._app_id, "X-Api-Access-Key": self._token}
+        async with websockets.connect(self.url, additional_headers=headers, open_timeout=10, proxy=None) as ws:
+            await ws.send(self._event("session.create", session={
+                "type": "transcription",
+                "audio": {"input": {
+                    "format": {"type": "pcm", "rate": self.rate},
+                    "transcription": {"model": self.model, "delay": "low"},
+                    "turn_detection": None,  # manual mode: we commit the whole utterance
+                }},
+            }))
+            first = json.loads(await asyncio.wait_for(ws.recv(), 10))
+            if first.get("type") != "session.created":
+                raise self._failure(first)
+            step = self.rate * 2 * self.chunk_ms // 1000
+            for i in range(0, len(pcm), step):
+                await ws.send(self._event("input_audio_buffer.append", audio=base64.b64encode(pcm[i:i + step]).decode()))
+            await ws.send(self._event("input_audio_buffer.commit"))
+            # Closing before session.closed loses the result, so wait for it.
+            await ws.send(self._event("session.close"))
+            parts: list[str] = []
+            while True:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 30))
+                kind = ev.get("type", "")
+                if kind == "conversation.item.input_audio_transcription.completed":
+                    parts.append(ev.get("transcript") or "")
+                elif kind in {"error", "session.failed"}:
+                    raise self._failure(ev)
+                elif kind == "session.closed":
+                    break
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        return "".join(parts).strip()
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -392,6 +483,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+    if vendor == "doubao":
+        return DoubaoTranscription(model, config.api_key("doubao-app"), config.api_key("doubao"), config.base_url("doubao"))
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):
