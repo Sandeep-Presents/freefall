@@ -436,6 +436,8 @@ def _find(feed: Feed, current: tuple[int, int, int], platform: str, keys: list[b
         releases = json.loads(raw)
     except ValueError:
         raise UpdateError("GitHub's answer was not readable. Try again later.") from None
+    if not isinstance(releases, list):
+        raise UpdateError("GitHub's answer was not readable. Try again later.")
     rel = pick_release(releases, current)
     if rel is None:
         return {"status": "up_to_date", "message": "Freefall is up to date."}

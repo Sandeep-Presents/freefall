@@ -114,6 +114,14 @@ def test_signed_manifest_cannot_downgrade(gh, feed_dir, key):
         update.check("0.2.0", "macos-arm64", feed(gh, keys))
 
 
+def test_release_response_must_be_a_list(gh, key, monkeypatch):
+    _, keys = key
+    monkeypatch.setattr(update, "fetch", lambda *args, **kwargs: b'{"message": "Temporarily unavailable"}')
+
+    with pytest.raises(UpdateError, match="answer was not readable"):
+        update.check("0.2.0", "macos-arm64", feed(gh, keys))
+
+
 def test_no_build_for_platform(gh, feed_dir, key):
     priv, keys = key
     release(feed_dir, "0.3.0", priv)
