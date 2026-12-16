@@ -8,6 +8,7 @@ import asyncio
 import os
 import wave
 from pathlib import Path
+from time import monotonic
 from typing import AsyncIterator
 
 CHUNK_MS = 30
@@ -89,9 +90,12 @@ async def wav_chunks(
             exc.filename = str(path)
         raise
     step = rate * chunk_ms // 1000 * 2
+    started = monotonic() if realtime else 0.0
     for i in range(0, len(pcm), step):
         if realtime:
-            await asyncio.sleep(chunk_ms / 1000)
+            # Include consumer time and pace the final chunk by its actual sample count.
+            deadline = started + min(i + step, len(pcm)) / (2 * rate)
+            await asyncio.sleep(max(0.0, deadline - monotonic()))
         yield pcm[i : i + step], rate
 
 
