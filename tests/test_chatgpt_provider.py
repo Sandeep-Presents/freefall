@@ -21,6 +21,7 @@ from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
+from freefall.commands import MAX_ELEMENT_ID, MAX_TYPE_CHARS, Rejected, parse_line, quote
 from freefall.config import Config
 from freefall.providers import chatgpt, get_provider
 from freefall.providers.base import Message, ProviderError
@@ -431,6 +432,26 @@ def test_tool_lines_are_cleaned_and_capped():
     assert chatgpt.split_lines({"nope": 1}) == [] and chatgpt.split_lines(None) == []
     assert len(chatgpt.split_lines({"lines": ["wait 1"] * 100})) == chatgpt.MAX_LINES_PER_CALL
     assert len(chatgpt.split_lines({"lines": ["x" * 5000]})[0]) == chatgpt.MAX_LINE_CHARS
+    note = "note " + "a" * 3000
+    assert chatgpt.split_lines({"lines": [note]}) == [note[:2000]]
+
+
+def test_tool_lines_preserve_full_length_type_commands():
+    plain = "a" * MAX_TYPE_CHARS
+    escaped = '"\\\t\n' * (MAX_TYPE_CHARS // 4)
+    lines = [f"type {quote(plain)}", f"1. type #{MAX_ELEMENT_ID} {quote(escaped)}"]
+    assert chatgpt.split_lines({"lines": lines}) == lines
+
+
+def test_oversized_type_never_becomes_a_shorter_command():
+    too_long = "type " + "a" * (MAX_TYPE_CHARS + 1)
+    (line,) = chatgpt.split_lines({"lines": [too_long]})
+    assert isinstance(parse_line(line), Rejected)
+
+    # Cutting inside the spaces would turn this into a valid command to type just "a".
+    padded = "type a" + " " * 5000 + "b"
+    batch = [padded, "wait 1\n" * 23, "press tab"]
+    assert chatgpt.split_lines({"lines": batch}) == ["wait 1"] * 23
 
 
 def test_input_keeps_images_in_memory_and_prompt_in_instructions():
