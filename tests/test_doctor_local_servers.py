@@ -46,3 +46,13 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
     )
     assert seen_trust_env == [False, True]
     assert all(not msg.startswith("reachable") for msg in status.values())
+
+
+def test_local_servers_count_only_rows_with_nonblank_model_ids():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [None, {}, {"id": ""}, {"id": "llama3"}, {"id": "qwen"}]})
+
+    cfg = Config()
+    status = asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler)))
+    for vendor, message in status:
+        assert message == f"reachable at {cfg.base_url(vendor)} (2 models)"

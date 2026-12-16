@@ -228,7 +228,9 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    # Only rows with a model ID can be used in a provider spec.
+    count = sum(1 for row in data if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip())
+    return f"reachable at {url} ({count} models)"
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
