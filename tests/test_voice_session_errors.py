@@ -84,6 +84,35 @@ def test_local_whisper_connection_error_does_not_show_the_address(session, monke
     session.emit.assert_awaited_once_with("error", code="audio", message="No local Whisper server. See Settings.")
 
 
+def test_local_whisper_distinguishes_a_malformed_answer_from_silence(session, monkeypatch):
+    session.cfg.stt = "whisper-local"
+    session.start = AsyncMock()
+    answers = iter([{"text": False}, {"text": "  "}, {"text": "try again"}])
+
+    def respond(_request):
+        return httpx.Response(200, json=next(answers))
+
+    monkeypatch.setattr(
+        stt.LocalWhisper, "_client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    )
+
+    async def run():
+        await session.listen(SPEECH)
+        session.emit.assert_awaited_once_with("error", code="audio", message="Local Whisper answer unreadable.")
+        session.start.assert_not_awaited()
+
+        session.emit.reset_mock()
+        await session.listen(SPEECH)
+        session.emit.assert_awaited_once_with("error", code="audio", message="No speech heard")
+        session.start.assert_not_awaited()
+
+        await session.listen(SPEECH)
+        session.start.assert_awaited_once()
+        assert session.start.await_args.args[0] == "try again"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("text", "action", "message"),
     [

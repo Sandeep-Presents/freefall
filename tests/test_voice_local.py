@@ -367,7 +367,19 @@ def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
         target.close()
 
 
-@pytest.mark.parametrize("raw", [b"not json", b'["a list"]', b'{"text": 7}'])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json",
+        b'["a list"]',
+        b'{"text": 7}',
+        b"{}",
+        b'{"text": null}',
+        b'{"text": false}',
+        b'{"text": 0}',
+        b'{"text": []}',
+    ],
+)
 def test_unreadable_local_answer_is_a_plain_user_message(offline, monkeypatch, raw):
     fake = FakeWhisper(raw=raw)
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
