@@ -28,10 +28,29 @@ class FakeDecider:
         for q in questions:
             v = self.answers.get(q.name)
             a = Answer(q.name, q.kind, backend=self.name)
-            if q.kind == "predicate":
+            if isinstance(v, dict):
+                # Structured form, e.g. {"choice": "...", "confidence": 0.4}.
+                val = v.get("choice", v.get("value"))
+                if q.kind == "predicate":
+                    prob = v.get("probability", v.get("value"))
+                    a.probability = 0.5 if prob is None else float(prob)
+                elif q.kind == "choice":
+                    a.choice = val if val is not None else (q.options or [None])[0]
+                    if isinstance(v.get("probabilities"), dict):
+                        a.probabilities = {str(k): float(x) for k, x in v["probabilities"].items()}
+                else:
+                    a.score = float(v.get("score", v.get("value", 0.0)))
+                if v.get("confidence") is not None:
+                    a.confidence = float(v["confidence"])
+            elif q.kind == "predicate":
                 a.probability = 0.5 if v is None else float(v)
             elif q.kind == "choice":
-                a.choice = v if v is not None else (q.options or [None])[0]
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    # A bare number is a confidence score for the first choice.
+                    a.choice = (q.options or [None])[0]
+                    a.confidence = float(v)
+                else:
+                    a.choice = v if v is not None else (q.options or [None])[0]
             else:
                 a.score = 0.0 if v is None else float(v)
             out.append(a)

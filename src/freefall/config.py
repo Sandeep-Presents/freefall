@@ -87,6 +87,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "act_min_confidence",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -216,6 +217,9 @@ class Config:
     # that started this brain can turn it off per session (session.create
     # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
+    # When a target is resolved with a confidence score below this (0..1),
+    # point at the candidate and ask instead of acting. 0 turns it off.
+    act_min_confidence: float = 0.6
     # Providers and deciders an MCP caller (freefall_run_task) or the client's
     # live.start may choose besides `provider`, `decider` and `live_provider`
     # (safety/egress.py). Local ones are always allowed. An entry without a
@@ -287,6 +291,12 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+
+    def __post_init__(self) -> None:
+        value = self.act_min_confidence
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= float(value) <= 1.0:
+            raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {value!r}")
+        self.act_min_confidence = float(value)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -406,7 +416,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
-            setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            checked = _checked(key, getattr(cfg, key), value)
+            if key == "act_min_confidence" and not 0.0 <= checked <= 1.0:
+                raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {value!r}")
+            setattr(cfg, key, checked)
 
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
@@ -483,7 +496,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            value = _coerce(getattr(cfg, f.name), raw, env)
+            if f.name == "act_min_confidence" and not 0.0 <= value <= 1.0:
+                raise ConfigError(f"act_min_confidence must be between 0 and 1, got {raw!r}")
+            setattr(cfg, f.name, value)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
@@ -513,6 +529,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if isinstance(cfg.act_min_confidence, bool) or not 0.0 <= cfg.act_min_confidence <= 1.0:
+        raise ConfigError(
+            f"act_min_confidence must be between 0 and 1, not {cfg.act_min_confidence!r} "
+            "(check FREEFALL_ACT_MIN_CONFIDENCE or the config file)"
+        )
+    cfg.act_min_confidence = float(cfg.act_min_confidence)
     return cfg
 
 

@@ -58,6 +58,7 @@ class PointResult:
     setup_ms: float = 0.0  # connect + view + warmup + session
     first_press_ms: float | None = None  # instruction -> first click-like line
     capture: Rect | None = None
+    confidence: float | None = None  # target-resolution confidence when reported (0..1)
 
     def summary(self) -> str:
         s = f"pointer {self.status}"
@@ -72,6 +73,8 @@ class PointResult:
         s += f", setup {self.setup_ms:.0f} ms"
         if self.first_press_ms is not None:
             s += f", first press {self.first_press_ms:.0f} ms"
+        if self.confidence is not None:
+            s += f", confidence {self.confidence:.2f}"
         return s
 
 
@@ -255,12 +258,17 @@ class DexterPointer:
         dispatch: Callable[[str], Awaitable[bool]],
         should_stop: Callable[[], bool] = lambda: False,
         stop_after_press: bool = False,
+        before_press: Callable[[str, float | None], Awaitable[bool]] | None = None,
     ) -> PointResult:
         """Run one instruction to done, impossible, timeout or a stop.
 
         stop_after_press: end with status "pressed" once the first click,
         double click, right click, drag or scroll line ran. Dry-run uses it:
         nothing changes on screen there, so Dexter would never see "done".
+
+        before_press: asked once before the first click-like line is
+        dispatched, with the step's reported confidence (0..1) or None. False
+        stops the lane before dispatching it (status "asked").
         """
         self._stop_after_press = stop_after_press
         if not instruction.strip():
@@ -278,7 +286,9 @@ class DexterPointer:
         except Exception as exc:
             return PointResult("error", f"cannot reach dexter-server at {self.url}: {type(exc).__name__}")
         try:
-            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop, t_start)
+            return await self._session(
+                ws, instruction, frames, frame, img, dispatch, should_stop, t_start, before_press
+            )
         except (PointerError, wire.WireError) as exc:
             return PointResult("error", str(exc)[:300])
         except (OSError, TimeoutError) as exc:
@@ -291,7 +301,9 @@ class DexterPointer:
             except Exception:
                 pass
 
-    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start) -> PointResult:
+    async def _session(
+        self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start, before_press=None
+    ) -> PointResult:
         await ws.send(wire.config(self.package_version))
         _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S)
         if not cfg.image_on_every_capture or cfg.combine != "play_steps":
@@ -319,7 +331,9 @@ class DexterPointer:
         result = PointResult("timeout", capture=capture)
         result.setup_ms = (time.perf_counter() - t_start) * 1000
         try:
-            await self._play(ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result)
+            await self._play(
+                ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result, before_press
+            )
         finally:
             result.lines = list(lane.sent)
             try:
@@ -329,7 +343,9 @@ class DexterPointer:
                 pass
         return result
 
-    async def _play(self, ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result):
+    async def _play(
+        self, ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result, before_press=None
+    ):
         hz = cfg.control_hz
         steps = _Steps(cfg.request_stride)
         queue: asyncio.Queue = asyncio.Queue()
@@ -342,6 +358,13 @@ class DexterPointer:
         ending: list[str] = []
         used = {False: 0, True: 0}  # click-like presses, scrolls
         dropped: list[str] = []
+
+        def ending_status() -> str:
+            # A question asked before a press outranks other non-error endings:
+            # the press was held back, not run.
+            if "asked" in ending:
+                return "asked"
+            return ending[0] if ending else "error"
 
         def drop(reason: str) -> None:
             """End with an error and send none of the lines still queued."""
@@ -356,9 +379,18 @@ class DexterPointer:
         async def sender() -> None:
             # In order, one at a time: each line waits for the gate and the client.
             while True:
-                line = await queue.get()
-                if line is None or dropped:
+                item = await queue.get()
+                if item is None or dropped:
                     return
+                line, confidence = item
+                if before_press is not None and line.split()[0] in PRESSES:
+                    try:
+                        ok = await before_press(line, confidence)
+                    except Exception:
+                        ok = False
+                    if not ok:
+                        ending.append("asked")
+                        return
                 try:
                     ok = await dispatch(line)
                 except Exception as exc:
@@ -387,6 +419,8 @@ class DexterPointer:
                     result.step_ms.append((time.perf_counter() - sent) * 1000)
                 result.inference_ms.append(value.inference_ms)
                 result.steps += 1
+                if value.confidence is not None:
+                    result.confidence = value.confidence
                 steps.take(value, frame_now())
                 if value.step_status in ("complete", "impossible"):
                     ending.append("done" if value.step_status == "complete" else "impossible")
@@ -401,7 +435,7 @@ class DexterPointer:
                         result.detail = f"press limit ({self.max_presses} clicks, {self.max_scrolls} scrolls) reached"
                         ending.append("stopped")
                         return
-                    queue.put_nowait(line)
+                    queue.put_nowait((line, value.confidence))
 
         await ws.send(wire.instruction(sid, instruction, 0))
         send_task = asyncio.create_task(sender())
@@ -412,14 +446,17 @@ class DexterPointer:
         try:
             while True:
                 if ending:
-                    result.status = ending[0]
+                    result.status = ending_status()
                     break
                 if recv_task.done():
                     recv_task.result()  # raises what broke the stream
-                    result.status = ending[0] if ending else "error"
+                    result.status = ending_status()
                     break
                 if failed or send_task.done():
-                    result.status, result.detail = "stopped", f"command not run: {failed[0] if failed else '?'}"
+                    if "asked" in ending:
+                        result.status = "asked"
+                    else:
+                        result.status, result.detail = "stopped", f"command not run: {failed[0] if failed else '?'}"
                     break
                 await asyncio.sleep(0)  # let the sender and receiver run between ticks
                 if should_stop():
@@ -479,6 +516,8 @@ class DexterPointer:
                     result.status, result.detail = "timeout", "waiting for command acknowledgement"
             if failed and result.status not in ("stopped", "error"):
                 result.status, result.detail = "stopped", f"command not run: {failed[0]}"
+            if "asked" in ending and result.status != "error":
+                result.status = "asked"
 
 
 def _cursor_px(state, capture: Rect) -> tuple[int, int]:

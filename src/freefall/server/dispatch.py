@@ -387,6 +387,49 @@ class SessionBrain(Brain):
         else the app the client reports in front."""
         return self.executor.s.target_app or self.frontmost_app()
 
+    def _clarification_can_act(self) -> bool:
+        # The session may have switched to Dry-run or Guide after the question
+        # was asked: those modes never send an action.
+        return super()._clarification_can_act() and self.executor.s.mode in ("background", "drive")
+
+    async def _present_question(self, question, point_cmd, frame, confidence=None):
+        """Ask over the wire: a say event speaks the question, and a point
+        command flies the overlay to the candidate and is acknowledged before
+        the question pauses, so History records the point with its confidence."""
+        s = self.executor.s
+        self.print(f'say: "{question}"')
+        self.said.append(question)
+        await s.emit("say", text=question)
+        if point_cmd is None or frame is None:
+            return
+        if point_cmd.verb == "point_at":
+            point_cmd = self._snap(point_cmd)
+        cmd_id = s.cmd_id
+        if not cmd_id:
+            s.serial += 1
+            cmd_id = s.cmd_id = f"c_{s.serial:012d}"
+        item = dict(cmd_id=cmd_id, line=point_cmd.raw, seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
+        if point := target(point_cmd, frame):
+            item["target"] = point
+        if point_cmd.verb in ELEMENT_REF_VERBS:
+            if point_cmd.args.get("table") is None:
+                return
+            item["element"] = dict(table=point_cmd.args["table"], n=point_cmd.args["el"])
+        await s.request(cmd_id, "computer.commands", 5, cmds=[item])
+        if confidence is not None:
+            await s.emit(
+                "clock.report",
+                cmd_id=cmd_id,
+                obs=None,
+                net=None,
+                inf=None,
+                line=None,
+                disp=None,
+                app=None,
+                fb=None,
+                confidence=confidence,
+            )
+
     def _note_focus_moved(self):
         # Kept on the session, not this brain: each task (and each Insert)
         # gets a new brain, and the client's report may predate any of them.
@@ -434,6 +477,8 @@ class SessionBrain(Brain):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
+            if cmd.verb == "point":
+                self.executor.s.cmd_id = None  # a question point gets its own id
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
@@ -474,6 +519,8 @@ class SessionBrain(Brain):
             # and it was never sent: the stop or interrupt already in force
             # decides what happens next.
             return
+        if timing.extra.get("clarification") in ("asked", "dry-run", "no", "cancel") or self._clarification_asked:
+            return  # the action was held back behind a question; nothing ran
         error = timing.extra.get("error")
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
@@ -508,6 +555,8 @@ class SessionBrain(Brain):
                 self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):
+        if "cmd_id" not in timing.extra:
+            return
         c = timing.clocks()
         await self.executor.s.emit(
             "clock.report",
@@ -519,17 +568,21 @@ class SessionBrain(Brain):
             disp=c["dispatch"],
             app=c["app_response"],
             fb=c["feedback"],
+            confidence=timing.extra.get("confidence"),
         )
+        timing.extra["reported"] = (timing.app_response_t, timing.feedback_t, timing.extra.get("confidence"))
 
     async def report_updates(self):
-        """Re-send clocks that gained app response or feedback since."""
+        """Re-send clocks that gained app response, feedback or confidence since."""
         for t in self.timings:
-            if t.app_response_t is not None and t.extra.get("reported") != (
-                t.app_response_t,
-                t.feedback_t,
-            ):
+            if "cmd_id" not in t.extra:
+                continue
+            mark = (t.app_response_t, t.feedback_t, t.extra.get("confidence"))
+            if (t.app_response_t is not None or t.extra.get("confidence") is not None) and t.extra.get(
+                "reported"
+            ) != mark:
                 await self.report(t)
-                t.extra["reported"] = (t.app_response_t, t.feedback_t)
+                t.extra["reported"] = mark
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

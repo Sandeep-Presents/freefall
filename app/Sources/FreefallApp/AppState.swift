@@ -16,6 +16,11 @@ struct Step: Identifiable, Codable, Equatable {
     var via = ""
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
     var waitedMs: Double?  // confirmation wait inside Act
+    var confidence: Double?  // confidence of the resolved target, 0..1 when reported
+    static func confidenceLabel(for confidence: Double?) -> String? {
+        confidence.map { "\(Int(($0 * 100).rounded()))% confidence" }
+    }
+    var confidenceLabel: String? { Self.confidenceLabel(for: confidence) }
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
 }
 
@@ -157,6 +162,18 @@ final class AppState: ObservableObject {
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    /// Point and ask instead of acting when a resolved target's confidence is
+    /// below this (default 0.6; 0 turns it off). Sent in session.create.
+    @Published var actMinConfidence: Double {
+        didSet {
+            let clamped = min(max(actMinConfidence, 0), 1)
+            if clamped != actMinConfidence {
+                actMinConfidence = clamped
+                return
+            }
+            defaults.set(actMinConfidence, forKey: "actMinConfidence")
+        }
+    }
     @Published var countdown: Int {
         didSet {
             let clamped = min(10, max(1, countdown))
@@ -392,6 +409,7 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        actMinConfidence = min(max(d.object(forKey: "actMinConfidence") as? Double ?? 0.6, 0), 1)
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
@@ -736,6 +754,7 @@ final class AppState: ObservableObject {
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
+        cfg.actMinConfidence = actMinConfidence
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
@@ -1124,6 +1143,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
+        if let confidence = c.confidence { tasks[i].steps[j].confidence = confidence }
         HistoryStore.save(tasks, session: brainSession)
     }
 }

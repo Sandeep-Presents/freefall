@@ -109,7 +109,8 @@ class FakeDexter:
                 self.obs_sizes.add(Image.open(BytesIO(raw["frame"])).size)
                 await ws.send(pack("obs_ack", session_id=raw["session_id"], frame_id=raw["frame_id"]))
                 if raw["request"] and self.steps:
-                    step_rows, status = self.steps.pop(0)
+                    step = self.steps.pop(0)
+                    step_rows, status = step[0], step[1]
                     msg = dict(
                         session_id=raw["session_id"],
                         rows=step_rows,
@@ -119,6 +120,8 @@ class FakeDexter:
                     )
                     if status:
                         msg["step_status"] = status
+                    if len(step) > 2 and step[2] is not None:
+                        msg["confidence"] = step[2]
                     await ws.send(pack("actions", **msg))
 
 
@@ -310,6 +313,36 @@ def test_a_denied_line_stops_the_pointer():
     steps = [(rows(0.3, 0.3, left=(1, 0, 0, 0)), None)] + [(rows(0.3, 0.3), None)] * 20
     result, lines, _ = asyncio.run(run_pointer(steps, dispatch_ok=False))
     assert result.status == "stopped" and lines == ["click 140 106"]
+
+
+def test_pointer_confidence_reaches_before_press_and_low_confidence_holds_the_click():
+    steps = [(rows(0.5, 0.5), None), (rows(0.5, 0.5, left=(1, 0, 0, 0)), None, 0.25), (rows(0.5, 0.5), "complete")]
+    seen = []
+
+    async def before_press(line, confidence):
+        seen.append((line, confidence))
+        return False
+
+    async def go():
+        lines = []
+
+        async def dispatch(line):
+            lines.append(line)
+            return True
+
+        async with dexter(steps) as (fake, connect):
+            p = DexterPointer("ws://127.0.0.1:8770/ws", max_seconds=3, connect=connect)
+            result = await p.point(
+                'Click the "Search" button',
+                frames=ring_with(masked_jpeg()),
+                dispatch=dispatch,
+                before_press=before_press,
+            )
+            return result, lines
+
+    result, lines = asyncio.run(go())
+    assert seen == [("click 200 150", 0.25)]
+    assert lines == [] and result.status == "asked" and result.confidence == 0.25
 
 
 def test_repeated_presses_stop_at_the_limit():

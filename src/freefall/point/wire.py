@@ -61,6 +61,7 @@ class Actions:
     read_frame_id: int
     inference_ms: float
     step_status: str | None
+    confidence: float | None = None  # optional target confidence reported with the step (0..1)
 
 
 # ------------------------------------------------------------------- encode
@@ -201,6 +202,14 @@ def decode(data: Any) -> tuple[str, Any]:
         # TypeError; check the type so every malformed message stays a WireError.
         if status is not None and (not isinstance(status, str) or status not in STEP_STATUSES):
             raise WireError(f"unknown step_status {status!r}")
+        raw_conf = raw.get("confidence")
+        confidence = None
+        if raw_conf is not None:
+            if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)) or not math.isfinite(raw_conf):
+                raise WireError("confidence must be a finite number")
+            if not 0.0 <= float(raw_conf) <= 1.0:
+                raise WireError("confidence out of range")
+            confidence = float(raw_conf)
         out = Actions(
             session_id=_session_id(raw),
             rows=tuple(parsed),
@@ -208,6 +217,7 @@ def decode(data: Any) -> tuple[str, Any]:
             read_frame_id=_int(raw, "read_frame_id"),
             inference_ms=_num(raw, "inference_ms"),
             step_status=status,
+            confidence=confidence,
         )
         if out.first_frame_id <= out.read_frame_id:
             raise WireError("first_frame_id must be after read_frame_id")

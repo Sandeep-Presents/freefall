@@ -193,6 +193,9 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Below this (0..1) a resolved target is pointed at and asked about instead of acting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_min_confidence: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
