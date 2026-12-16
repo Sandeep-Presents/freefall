@@ -1249,15 +1249,17 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        feedback = self.feedback
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
                 f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
             )
-            self.feedback.append(
+            feedback = [
+                *feedback,
                 f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
-            )
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}.",
+            ]
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -1267,7 +1269,7 @@ class Brain:
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
-            feedback=self.feedback,
+            feedback=feedback,
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
@@ -1695,7 +1697,7 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
-    async def _early_done(self) -> float | None:
+    async def _early_done(self, task: str) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
         if frame is None:
@@ -1704,7 +1706,7 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"Task: {task}\nExpected effect: everything the task asks for is complete."
             + await self._app_state(frame),
             images=[frame],
         )
@@ -1797,7 +1799,10 @@ class Brain:
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
-                early = asyncio.create_task(self._early_done())
+                checked_task = self.task
+                pointer, focus = self._pointer_at, self._focus
+                feedback, extra_images = self.feedback, self.extra_images
+                early = asyncio.create_task(self._early_done(checked_task))
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -1814,10 +1819,20 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if self.task != checked_task or (p is not None and p >= self.cfg.early_done_threshold):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
+                    if self.task != checked_task:
+                        # The final transcript supersedes both the verdict and the held plan.
+                        result.verified_p = None
+                        self._pointer_at, self._focus = pointer, focus
+                        self._hold_points.clear()
+                        if self.feedback is not feedback:
+                            self.feedback[:0] = feedback
+                        self.extra_images = extra_images
+                        turn -= 1
+                        continue
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
@@ -1872,7 +1887,16 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                checked_task = self.task
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if p is not None and self.task != checked_task:
+                    result.verified_p = None
+                    self._done_summary = None
+                    if turn >= self.cfg.max_turns:
+                        result.status, result.summary = "unverified", summary
+                        result.error = "the request changed during verification (no turns left)"
+                        break
+            if self._done_summary is not None:
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.

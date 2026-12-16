@@ -356,6 +356,71 @@ def _clicks(backend):
     return sum(e.kind == "mouse_down" for e in backend.posted)
 
 
+def _finish_speaking_during_check(scripts, final, max_turns=2, scores=(0.95,)):
+    pending = list(scores)
+
+    class VoiceDecider(FakeDecider):
+        async def decide(self, questions, **kwargs):
+            if questions[0].name == "step_done":
+                score = pending.pop(0)
+                if not pending:
+                    await asyncio.sleep(0)  # let the overlapping planner start
+                    brain.add_utterance(final)
+                if score is None:
+                    raise TimeoutError
+                self.answers["step_done"] = score
+            return await super().decide(questions, **kwargs)
+
+    decider = VoiceDecider({"risk": 0})
+    brain, provider, backend, _ = _live(scripts, decider=decider, max_turns=max_turns)
+    brain.task_from_partial = True
+    result = asyncio.run(brain.run("Find the travel folder"))
+    assert brain.transcript == [final]
+    return result, provider, backend
+
+
+def test_final_transcript_replaces_the_held_turn_during_early_check():
+    final = "Find the travel folder and sort it by date"
+    scripts = ["click 10 10\n", "click 20 20\n", 'say "Which order?"\n']
+    for score in (0.95, None):
+        result, provider, backend = _finish_speaking_during_check(scripts, final, scores=(score,))
+        assert _clicks(backend) == 1
+        assert result.status == "asked" and result.turns == 2
+        context = provider.calls[-1]["messages"][1].content
+        assert final in context and "No visible screen change after click 10 10" in context
+
+
+def test_replanning_after_a_voice_correction_clears_the_previous_score():
+    scripts = ['type "travel"\ndone "Found it"\n', "click 20 20\n", 'say "Which order?"\n']
+    final = "Find the travel folder and sort it by date"
+    result, _, backend = _finish_speaking_during_check(scripts, final, scores=(0.1, 0.95))
+    assert result.status == "asked" and result.verified_p is None
+    assert not _clicks(backend)
+
+
+def test_voice_correction_does_not_retry_a_missing_final_verdict():
+    final = "Find the travel folder and sort it by date"
+    result, provider, _ = _finish_speaking_during_check('done "Found it"\n', final, scores=(None,))
+    assert result.status == "unverified" and "no verdict" in result.error
+    assert len(provider.calls) == 1
+
+
+def test_final_transcript_during_done_check_gives_the_planner_the_full_request():
+    final = "Find the travel folder and sort it by date"
+    scripts = ['done "Found the folder"\n', 'say "Which order?"\n']
+    result, provider, _ = _finish_speaking_during_check(scripts, final)
+    assert result.status == "asked" and result.verified_p is None
+    assert final in provider.calls[-1]["messages"][1].content
+
+
+def test_last_turn_verdict_only_counts_if_the_request_still_matches():
+    script = 'done "Found the folder"\n'
+    result, *_ = _finish_speaking_during_check(script, "Find the travel folder and sort it by date", max_turns=1)
+    assert result.status == "unverified" and result.verified_p is None
+    result, *_ = _finish_speaking_during_check(script, "Find the travel folder", max_turns=1)
+    assert result.status == "done" and result.verified_p == 0.95
+
+
 def test_the_same_actions_three_turns_running_stop_the_run():
     """#95: a click that does nothing used to be posted every turn until max_turns."""
     brain, provider, backend, _ = _live("click 746 519\n")
