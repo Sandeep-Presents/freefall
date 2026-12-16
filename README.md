@@ -491,6 +491,16 @@ Pull requests are welcome. Tests run offline with no network and no real input. 
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)
 ```
 
+## Star History
+
+<a href="https://www.star-history.com/#walidboulanouar/freefall&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=walidboulanouar/freefall&amp;type=Date&amp;theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=walidboulanouar/freefall&amp;type=Date">
+    <img src="https://api.star-history.com/svg?repos=walidboulanouar/freefall&amp;type=Date" alt="Star History chart for walidboulanouar/freefall">
+  </picture>
+</a>
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
