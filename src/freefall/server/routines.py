@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
 from ..tasks.routines import Routine
+from ..tasks.schedules import Schedule, read_schedules
 from .dispatch import recoverable
 
 
@@ -28,6 +29,15 @@ def catalog(data: dict) -> dict[str, Routine]:
             raise ValueError("duplicate routine name")
         result[key] = Routine.read(row["plan"])
     return result
+
+
+def schedules(data: dict, routines: dict[str, Routine]) -> tuple[Schedule, ...]:
+    """The optional `schedules` list of a `routines.set` (#140), validated
+    against the catalog built from the same message. Absent means none:
+    older clients keep working unchanged."""
+    if "schedules" not in data:
+        return ()
+    return read_schedules(data.get("schedules"), set(routines))
 
 
 def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:

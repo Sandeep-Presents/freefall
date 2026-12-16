@@ -271,6 +271,7 @@ struct SettingsView: View {
             }
             memorySection
             appNotesSection
+            routinesSection
             Section(header: FormHeader("Permissions")) {
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
                     PermissionsModel.open("Privacy_ScreenCapture")
@@ -289,6 +290,55 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+
+    /// Saved routines and their schedules (#140): pause/resume and delete
+    /// here; every change is re-sent to the brain immediately.
+    @ViewBuilder var routinesSection: some View {
+        let store = state.routineStore
+        Section(header: FormHeader("Saved routines")) {
+            if store.contents.isEmpty {
+                Text("No saved routines yet. Finish a task in Private mode and save it from History; schedules appear here.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            ForEach(store.contents.routines, id: \.name) { routine in
+                let schedule = store.schedule(for: routine.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(routine.name).font(T.body).foregroundStyle(P.ink)
+                        Spacer()
+                        if let schedule {
+                            Text(schedule.time + " · " + Self.weekdayNames(schedule.days))
+                                .font(T.callout).foregroundStyle(P.ink2)
+                            Toggle("Paused", isOn: Binding(
+                                get: { schedule.paused == true },
+                                set: { state.routineStore.setPaused($0, routine: routine.name); state.sendRoutines() }
+                            )).toggleStyle(.switch).labelsHidden()
+                            Button("Delete schedule", role: .destructive) {
+                                state.routineStore.deleteSchedule(routine: routine.name)
+                                state.sendRoutines()
+                            }.buttonStyle(.link)
+                        }
+                        Button("Delete", role: .destructive) {
+                            state.routineStore.deleteRoutine(named: routine.name)
+                            state.sendRoutines()
+                        }.buttonStyle(.link)
+                    }
+                    if let schedule {
+                        Text(schedule.paused == true ? "Paused: will not run until resumed."
+                            : schedule.first_run_dry_run == true ? "First scheduled run is a Dry-run you approve."
+                            : "Runs on schedule while Freefall is open and this Mac is awake and unlocked.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+        }
+    }
+
+    static func weekdayNames(_ days: [Int]) -> String {
+        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        return days.sorted().map { names.indices.contains($0) ? names[$0] : "?" }.joined(separator: " ")
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.

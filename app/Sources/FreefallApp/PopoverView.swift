@@ -30,6 +30,12 @@ struct PopoverView: View {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+            if state.recordingShow {
+                recordingBanner.padding(.horizontal, 14).padding(.bottom, 10)
+            }
+            if let review = state.recordingReview {
+                recordingReviewSheet(review).padding(.horizontal, 14).padding(.bottom, 10)
+            }
             if let a = state.answer {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
@@ -119,6 +125,18 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            Button { state.recordingShow ? state.stopShowing() : state.startShowing() } label: {
+                ZStack {
+                    Circle().fill(state.recordingShow ? P.cutaway : Color.clear)
+                    Circle().stroke(state.recordingShow ? Color.clear : P.cutaway, lineWidth: 1.2)
+                    Image(systemName: "record.circle").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(state.recordingShow ? .white : P.cutaway)
+                }
+                .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(state.recordingShow ? "Stop showing" : "Record a showing")
+            .help(state.recordingShow ? "Stop recording (Esc twice also stops)" : "Record your own steps once; Freefall turns them into a routine")
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
@@ -153,6 +171,25 @@ struct PopoverView: View {
         .frame(height: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+    }
+
+    /// Red recording indicator (#139): always visible while recording.
+    var recordingBanner: some View {
+        HStack(spacing: 6) {
+            Circle().fill(P.cutaway).frame(width: 8, height: 8)
+            Text("Recording your steps… do them once, then stop.").font(T.callout).foregroundStyle(P.cutaway)
+            Spacer(minLength: 0)
+            Button("Stop") { state.stopShowing() }.buttonStyle(LinkButton())
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Recording your steps. Stop button, or press Escape twice.")
+    }
+
+    /// Review sheet content for a finished showing (#139): name it, check
+    /// the request, confirm each detected parameter (folded into the
+    /// saved request so replay can reference it by word).
+    func recordingReviewSheet(_ review: AppState.RecordingReview) -> some View {
+        RecordingReviewEditor(state: state, review: review)
     }
 
     /// The talk shortcut, in words, right under the field (users asked for a
@@ -339,5 +376,70 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+
+/// Review editor for one finished showing (#139). Owns the name/request/
+/// parameter fields so PopoverView stays a pure function of AppState.
+struct RecordingReviewEditor: View {
+    @ObservedObject var state: AppState
+    var review: AppState.RecordingReview
+    @State var name = ""
+    @State var request = ""
+    @State var params: [String: String] = [:]
+    @State var error: String?
+
+    var detected: [(name: String, field: String, value: String)] {
+        AppState.detectedParameters(review.events, request: request.isEmpty ? "search" : request)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Save this showing as a routine?").font(T.headline).foregroundStyle(P.ink)
+            Text("\(review.events.count) steps recorded. Secure-field typing was not recorded. The log stays on this Mac (0600) until you save or discard it.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            TextField("Routine name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Routine name")
+            TextField("Request (words you can reuse)", text: $request)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Request")
+            if !detected.isEmpty {
+                Text("Values that change per run — confirm each:")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                ForEach(detected, id: \.name) { param in
+                    HStack {
+                        Text(param.name).font(T.body).foregroundStyle(P.ink).frame(width: 110, alignment: .leading)
+                        TextField(param.value, text: Binding(
+                            get: { params[param.name] ?? param.value },
+                            set: { params[param.name] = $0 }
+                        )).textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Parameter \(param.name)")
+                    }
+                }
+            }
+            if let error {
+                Text(error).font(T.callout).foregroundStyle(P.cutaway)
+            }
+            HStack(spacing: 10) {
+                Button("Discard") { state.discardRecording() }.buttonStyle(SecondaryButton())
+                Spacer()
+                Button("Save routine") {
+                    let effective = params.isEmpty ? Dictionary(uniqueKeysWithValues: detected.map { ($0.name, $0.value) }) : params
+                    if state.saveShowing(name: name.isEmpty ? "Showing" : name,
+                                         request: request.isEmpty ? "search" : request,
+                                         parameters: effective) {
+                        error = nil
+                    } else {
+                        error = "Nothing portable to save yet — record a click or a named field first."
+                    }
+                }.buttonStyle(PrimaryButton())
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.cutaway.opacity(0.6), lineWidth: 1))
     }
 }

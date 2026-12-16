@@ -21,6 +21,8 @@ public enum EventType {
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
+    /// Nudge the brain to run its due-schedule check now (#140).
+    public static let schedulesCheck = "schedules.check"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
@@ -419,12 +421,16 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var held: [String]
     public var frontmost_app: String?
     public var pointer: Point
+    /// True only while the Mac is awake and the screen is unlocked (#140):
+    /// scheduled routines start only on a fresh true report.
+    public var awake: Bool?
     public var ax_focus: Focus?
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+                focusContext: String? = nil, focusAfterCmd: String? = nil, awake: Bool? = nil) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
+        self.awake = awake
         let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
     }
@@ -599,12 +605,44 @@ public struct RoutineStep: Codable, Equatable, Sendable {
     public var role: String?
     public var label: String?
     public var word: Int?
+
+    public init(action: String, role: String? = nil, label: String? = nil, word: Int? = nil) {
+        self.action = action
+        self.role = role
+        self.label = label
+        self.word = word
+    }
 }
 
 public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+
+    public init(request: String, target: String, steps: [RoutineStep]) {
+        self.request = request
+        self.target = target
+        self.steps = steps
+    }
+}
+
+/// When a saved routine runs on its own (#140). Times are the Mac's local
+/// wall clock; days use Python weekday numbers (Monday 0 ... Sunday 6),
+/// matching the brain's `tasks/schedules.py`.
+public struct RoutineSchedule: Codable, Equatable, Sendable {
+    public var routine: String
+    public var time: String
+    public var days: [Int]
+    public var paused: Bool?
+    public var first_run_dry_run: Bool?
+
+    public init(routine: String, time: String, days: [Int], paused: Bool? = nil, firstRunDryRun: Bool? = nil) {
+        self.routine = routine
+        self.time = time
+        self.days = days
+        self.paused = paused
+        self.first_run_dry_run = firstRunDryRun
+    }
 }
 
 public struct NamedRoutine: Codable, Equatable, Sendable {
