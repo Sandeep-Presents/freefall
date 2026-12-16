@@ -13,6 +13,19 @@ use tungstenite::{Message, WebSocket};
 
 use crate::protocol::SESSION_PATH;
 
+/// Largest inbound WebSocket message the client accepts: 8 MiB, matching the
+/// brain's server (`max_size=8 << 20` in `server/__init__.py`). tungstenite's
+/// default is 64 MiB; a brain or loopback peer must not be able to make the
+/// client allocate more than the protocol allows.
+pub const MAX_MESSAGE_SIZE: usize = 8 << 20;
+
+/// The WebSocket limits used for the brain connection.
+pub fn ws_config() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_SIZE))
+        .max_frame_size(Some(MAX_MESSAGE_SIZE))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     Text(String),
@@ -63,7 +76,8 @@ impl WsTransport {
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-        let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
+        let (ws, _resp) = tungstenite::client::client_with_config(url, stream, Some(ws_config()))
+            .map_err(|e| format!("handshake failed: {e}"))?;
         Ok(WsTransport { ws })
     }
 }
@@ -141,5 +155,14 @@ mod tests {
         assert!(loopback_addr("ws://127.0.0.1:8765/other").is_err());
         let with_credentials = format!("ws://user{}127.0.0.1:8765/v1/session", '@');
         assert!(loopback_addr(&with_credentials).is_err());
+    }
+
+    #[test]
+    fn inbound_messages_are_capped_like_the_brain() {
+        // The brain's websocket server caps a message at 8 MiB (server/__init__.py
+        // max_size=8<<20); the client must not accept more than that from a
+        // brain or a loopback peer. tungstenite's default is 64 MiB.
+        assert_eq!(MAX_MESSAGE_SIZE, 8 << 20);
+        assert_eq!(ws_config().max_message_size, Some(MAX_MESSAGE_SIZE));
     }
 }
