@@ -8,6 +8,8 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Hindi/Hinglish: neeche scroll karo, agla tab, zoom badhao, naya tab kholo,
+     wapas jao, chrome kholo, likho <text>, dobara — Devanagari forms too)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
@@ -52,7 +54,10 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+|zara\s+|kripya\s+|ज़रा\s+|कृपया\s+)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -80,15 +85,23 @@ _SHORTCUT_PHRASES = {
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|is\s+page\s+par\s+dhundh?o|इस\s+पेज\s+पर\s+ढूंढो"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": (
+        r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
+        r"|wapas\s+jao|पीछे\s+जाओ"
+    ),
+    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar|aage\s+jao|आगे\s+जाओ",  # a bare "forward" could mean an email
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
+        r"|page\s+refresh\s+karo|refresh\s+karo|रिफ्रेश\s+करो"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
-    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "new_tab": (
+        r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a"
+        r"|naya\s+tab\s+kholo|नया\s+टैब\s+खोलो"
+    ),
+    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|undo\s+karo|पूर्ववत\s+करो",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -156,6 +169,39 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+# Hindi (Devanagari) and Hinglish (Roman Hindi), exact phrases only, mirroring
+# the English grammar above. Hinglish spelling varies, so common spellings are
+# listed per word (neeche/niche, badhao/barhao, dhundho/dhundo). Anything
+# longer or ambiguous ("neeche scroll karo aur buy par click karo") still
+# goes to the model. Shortcuts live in _SHORTCUT_PHRASES with the same
+# browser-only rule; word order for open/type is Hindi: "<app> kholo",
+# "likho <text>".
+_HI_NUM = {"ek": 1, "do": 2, "teen": 3, "chaar": 4, "paanch": 5}
+_HI_SCROLL = re.compile(
+    r"^(neeche|niche|upar)\s+scroll\s+karo$|^scroll\s+karo\s+(neeche|niche|upar)$"
+    r"|^(नीचे|ऊपर)\s+स्क्रॉल\s+करो$|^स्क्रॉल\s+करो\s+(नीचे|ऊपर)$",
+    re.I,
+)
+_HI_SCROLL_TIMES = re.compile(
+    r"^(ek|do|teen|chaar|paanch|\d{1,2})\s+baar\s+(neeche|niche|upar)\s+scroll\s+karo$", re.I
+)
+_HI_SMALL_SCROLL = re.compile(r"^thoda\s+(neeche|niche|upar)$|^थोड़ा\s+(नीचे|ऊपर)$", re.I)
+_HI_PAGE = re.compile(
+    r"^(ek|do|teen|chaar|paanch)\s+page\s+(neeche|niche|upar)$"
+    r"|^(neeche|niche|upar)\s+page$|^एक\s+पेज\s+(नीचे|ऊपर)$",
+    re.I,
+)
+_HI_HALF_PAGE = re.compile(r"^aadha\s+page\s+(neeche|niche|upar)$|^आधा\s+पेज\s+(नीचे|ऊपर)$", re.I)
+_HI_TAB = re.compile(r"^(agla|pichla|pichhla)\s+tab$|^(अगला|पिछला)\s+टैब$", re.I)
+_HI_ZOOM = re.compile(
+    r"^zoom\s+(badhao|barhao|kam\s+karo)$|^ज़ूम\s+(बढ़ाओ|कम\s+करो)$", re.I
+)
+_HI_CLICK = re.compile(
+    r"^(?:(double|right)\s+)?click\s+karo$|^(डबल\s+|राइट\s+)?क्लिक\s+करो$", re.I
+)
+_HI_REPEAT = re.compile(r"^(dobara|thoda\s+aur)$|^(दोबारा|थोड़ा\s+और)$", re.I)
+_HI_OPEN = re.compile(r"^(.+?)\s+(?:kholo|khol\s+do|खोलो)$", re.I)
+_HI_TYPE = re.compile(r"^(?:likho|लिखो)\s+(.+)$", re.I | re.S)
 
 
 class InstantError(ValueError):
@@ -338,6 +384,87 @@ def match(
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+
+    # Hindi/Hinglish exact phrases (see the _HI_* patterns above).
+    m = _HI_SCROLL.match(low)
+    if m:
+        word = next(g for g in m.groups() if g)
+        down = word in {"neeche", "niche", "नीचे"}
+        return Intent("scroll", dy=(1 if down else -1) * DEFAULT_NOTCHES * NOTCH_PX)
+    m = _HI_SCROLL_TIMES.match(low)
+    if m:
+        n = _HI_NUM.get(m.group(1)) or int(m.group(1))
+        if not 1 <= n <= MAX_NOTCHES:
+            return None
+        down = m.group(2) in {"neeche", "niche"}
+        return Intent("scroll", dy=(1 if down else -1) * n * NOTCH_PX)
+    m = _HI_SMALL_SCROLL.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        down = word in {"neeche", "niche", "नीचे"}
+        return Intent("scroll", dy=(1 if down else -1) * NOTCH_PX)
+    m = _HI_HALF_PAGE.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        return Intent("scroll", pages=0.5 if word in {"neeche", "niche", "नीचे"} else -0.5)
+    m = _HI_PAGE.match(low)
+    if m:
+        if m.group(1):  # "<number> page <direction>"
+            n = _HI_NUM[m.group(1)]
+            down = m.group(2) in {"neeche", "niche"}
+            return Intent("scroll", pages=float(n if down else -n))
+        word = m.group(3) or m.group(4)
+        return Intent("scroll", pages=1.0 if word in {"neeche", "niche", "नीचे"} else -1.0)
+    m = _HI_TAB.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        keys = ("control", "tab") if word in {"agla", "अगला"} else ("control", "shift", "tab")
+        return Intent("press", keys=keys)
+    m = _HI_ZOOM.match(low)
+    if m:
+        word = m.group(1) or m.group(2)
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        zoom_in = word in {"badhao", "barhao", "बढ़ाओ"}
+        return Intent("press", keys=(shortcut, "=") if zoom_in else (shortcut, "-"))
+    m = _HI_CLICK.match(low)
+    if m:
+        modifier = (m.group(1) or m.group(2) or "").strip()
+        if modifier in {"double", "डबल"}:
+            return Intent("click", count=2)
+        if modifier in {"right", "राइट"}:
+            return Intent("click", button="right")
+        return Intent("click")
+    m = _HI_REPEAT.match(low)
+    if m and last_scroll is not None and now is not None:
+        t, dx, dy = last_scroll
+        if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+            word = m.group(1) or m.group(2)
+            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if word.startswith(("thoda", "थोड़ा")) else 1.0)
+    m = _HI_TYPE.match(s)
+    if m:
+        body = m.group(1).strip()
+        q = _quoted(body)
+        if q is not None:
+            body = q
+        elif _ARTICLE.match(body) or _TASKY.search(body):
+            return None
+        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+            return None
+        return Intent("type", text=body)
+    m = _HI_OPEN.match(s)
+    if m:
+        name = m.group(1).strip()
+        if (
+            not name
+            or len(name) > MAX_OPEN_CHARS
+            or len(name.split()) > 4
+            or not _OPEN_NAME.match(name)
+            or _ARTICLE.match(name)
+            or _TASKY.search(name)
+            or name.lower() in {"tab", "window", "it", "this", "that", "up", "naya tab", "new tab"}
+        ):
+            return None
+        return Intent("open", text=name)
     return None
 
 
