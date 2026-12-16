@@ -150,8 +150,34 @@ public final class MicStreamer {
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
+    public enum StartError: Error {
+        case requested, permission
+
+        public var message: String {
+            switch self {
+            case .requested: return "Allow microphone access, then try again"
+            case .permission: return "Check Microphone in Privacy settings"
+            }
+        }
+    }
+
+    /// An engine can start with silent buffers while access is missing.
+    /// A late grant must never open the mic after the user released the key.
+    static func requireAccess(_ status: AVAuthorizationStatus, request: () -> Void) throws {
+        switch status {
+        case .authorized: return
+        case .notDetermined:
+            request()
+            throw StartError.requested
+        default: throw StartError.permission
+        }
+    }
+
     public func start() throws {
         guard !running else { return }
+        try Self.requireAccess(Self.permission) {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        }
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
