@@ -240,7 +240,7 @@ public final class Executor {
 
     // MARK: - Execute
 
-    public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+    public func execute(_ cmd: Command, mapping: Mapping?, isCurrent: () -> Bool = { true }) -> ExecOutcome {
         let selection = selectedAll
         selectedAll = nil
         // Guide never acts: refused before planning, so nothing is posted or held.
@@ -262,7 +262,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd { return open(name, isCurrent: isCurrent) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -746,10 +746,13 @@ public final class Executor {
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
-    func open(_ name: String) -> ExecOutcome {
+    func open(_ name: String, isCurrent: () -> Bool = { true }) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
+        if name.hasPrefix("[window] ") {
+            return WindowFocus.run(String(name.dropFirst("[window] ".count)), mode: mode, targetApp: targetApp, clock: clock, isCurrent: isCurrent)
+        }
         let target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {

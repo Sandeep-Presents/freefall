@@ -989,7 +989,12 @@ class Session:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+                text,
+                last_scroll=self.last_scroll,
+                now=self.clock.now(),
+                platform=self.platform,
+                app=app,
+                window_focus="window.focus" in self.capabilities and not self.local,
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
@@ -1133,6 +1138,11 @@ class Session:
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
+        "window_not_found": "no matching open window. Which app or title should I look for?",
+        "window_ambiguous": "several windows match. Which app or more specific title should I look for?",
+        "window_accessibility": "enable Freefall in System Settings > Privacy & Security > Accessibility to focus a window",
+        "window_requires_drive": "switch to Drive to bring a window forward",
+        "window_focus_failed": "macOS could not focus the matching window",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
@@ -1192,6 +1202,16 @@ class Session:
                         else "stopped"
                     )
                 )
+                if why in {
+                    "window_ambiguous",
+                    "window_not_found",
+                    "window_accessibility",
+                    "window_requires_drive",
+                    "window_focus_failed",
+                }:
+                    message = self.INSTANT_ERRORS[why]
+                    self.tasks.note(message, t.id)
+                    await self.emit("say", text=message)
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:

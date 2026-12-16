@@ -73,6 +73,11 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("type\thello", "type", dict(text="hello")),
         ("type\u00a0hello", "type", dict(text="hello")),
         ("open Safari", "open", dict(text="Safari")),
+        ("Open Google Chrome again.", "open", dict(text="Google Chrome")),
+        ("Open the Downloads folder again, please.", "open", dict(text="Downloads")),
+        ("open ~/Projects/Try Again", "open", dict(text="~/Projects/Try Again")),
+        ('open "Try Again"', "open", dict(text="Try Again")),
+        ("Open VS Code.", "open", dict(text="Visual Studio Code")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
@@ -92,6 +97,8 @@ def test_grammar_matches(text, kind, extra):
     [
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
+        "open the browser window again",
+        "open sample project VS Code",
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
@@ -109,6 +116,38 @@ def test_grammar_matches(text, kind, extra):
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("Switch to the summer notes window.", "summer notes"),
+        ("Open my demo project VS Code window", "demo project VS Code"),
+        ("open demo project VS Code", "demo project VS Code"),
+        ("Focus the window named Summer Notes in Preview", "Summer Notes in Preview"),
+        ("Open the Summer Notes window in Preview", "Summer Notes in Preview"),
+    ],
+)
+def test_window_focus_requires_client_capability(text, query):
+    assert instant.match(text, window_focus=False) is None
+    assert instant.plan(instant.match(text, window_focus=True), 10, 10) == [f'open "[window] {query}"']
+
+
+@pytest.mark.parametrize("text", ["open a new browser window", "open Summer and send the window", "open a new window"])
+def test_window_lookup_does_not_swallow_other_tasks(text):
+    assert instant.match(text, window_focus=True) is None
+
+
+def test_window_focus_respects_browser_shortcut_scope():
+    assert instant.match("open a new tab", window_focus=True, app="Safari", platform="macos") == instant.Intent(
+        "press", keys=("cmd", "t")
+    )
+    assert instant.match("open a new tab", window_focus=True, app="Mail", platform="macos") is None
+
+
+def test_vscode_open_name_is_specific_to_the_mac_client():
+    assert instant.match("open VS Code", platform="linux").text == "VS Code"
+    assert instant.match("open VS Code", platform="windows").text == "VS Code"
 
 
 @pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])
@@ -129,7 +168,9 @@ def test_padded_requests_match_or_fall_through_promptly():
         start = time.perf_counter()
         assert instant.match(f'type "A{gap}B"') == instant.Intent("type", text=f"A{gap}B")
         assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
-        assert instant.match(f"open Downloads{gap}folder") == instant.Intent("open", text="Downloads")
+        assert instant.match(f"open Downloads{gap}folder", window_focus=True) == instant.Intent(
+            "open", text="Downloads"
+        )
         assert instant.match(f"open Notes{gap}and type hello") is None
         assert instant.match(f"scroll down,{gap}please continue") is None
         elapsed.append(time.perf_counter() - start)
@@ -310,7 +351,7 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", *, capabilities=(), **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -321,6 +362,7 @@ async def client(mode="dry-run", **cfg):
                 ws,
                 "session.create",
                 mode=mode,
+                capabilities=list(capabilities),
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
                 **owner_fields(),
@@ -417,6 +459,26 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
             assert "did not run" in err["message"]
             await asyncio.wait_for(s.job, 1)
             assert not any(v == "type" for _, v, _ in s.acted)
+
+    asyncio.run(run())
+
+
+def test_ambiguous_window_asks_for_clarification_without_planning(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["window.focus"]) as (ws, s):
+            await send(ws, "input.text.append", text="Switch to the summer notes window")
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "[window] summer notes"'
+            assert command["mode"] == "drive"
+            await ack(ws, command, ok=False, error="window_ambiguous")
+            question = (await until(ws, "say"))["text"]
+            assert "more specific title" in question
+            stopped = await until(ws, "task.updated", state="stopped")
+            assert question in stopped["notes"]
+            await asyncio.wait_for(s.job, 1)
+            assert not s.acted
 
     asyncio.run(run())
 
