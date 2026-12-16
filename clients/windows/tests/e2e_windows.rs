@@ -424,3 +424,112 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// Takeover on the real desktop: the user moves the mouse while the agent
+/// holds a key (the real hooks see untagged moves), so the next batch never
+/// runs and the key is let go. The batches come from an in-memory brain and
+/// only hold and release shift, so nothing lands in any window. One
+/// full-screen frame is captured for the command mapping; it stays in memory.
+#[test]
+fn moving_the_mouse_while_the_agent_holds_a_key_takes_over() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    win::init().unwrap();
+    let b = win::backends(None).unwrap();
+    let monitor = win::monitor::Monitor::start().unwrap();
+    // SAFETY: reads key state only.
+    let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+    let say = |brain: &mut MemTransport, kind: &str, data: &str| {
+        let env = format!(r#"{{"type":"{kind}","id":"evt_b","session":"s_1","ts":1.0,"data":{data}}}"#);
+        brain.send_text(env).unwrap();
+    };
+    let cmds = |ids: &[(&str, &str)]| {
+        let list: Vec<String> = ids
+            .iter()
+            .map(|(id, line)| format!(r#"{{"cmd_id":"{id}","line":"{line}","frame_seq":1,"mode":"drive"}}"#))
+            .collect();
+        format!(r#"{{"cmds":[{}]}}"#, list.join(","))
+    };
+    let drain = |brain: &mut MemTransport| {
+        let mut sent = Vec::new();
+        while let Some(Incoming::Text(t)) = brain.recv(Duration::from_millis(200)).unwrap() {
+            sent.push(t);
+        }
+        sent
+    };
+
+    let (client_end, mut brain) = mem_pair();
+    say(
+        &mut brain,
+        "session.created",
+        r#"{"session":"s_1","brain":"freefall/0.2"}"#,
+    );
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut c = Client::new(cfg, client_end, b);
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    drain(&mut brain);
+
+    // Batch 1: the agent holds shift.
+    say(&mut brain, "computer.commands", &cmds(&[("c1", "hold shift")]));
+    c.pump(Duration::from_secs(5)).unwrap();
+    let first = drain(&mut brain);
+    assert!(
+        first.iter().any(|t| t.contains("\"c1\"") && t.contains("\"ok\":true")),
+        "{first:#?}"
+    );
+    assert!(lshift_down(), "the agent holds shift");
+
+    // The user: three small untagged moves, what a hand on the mouse makes.
+    for dx in [4, -4, 4] {
+        let mv = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // SAFETY: one initialized mouse record.
+        unsafe { SendInput(&[mv], size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+
+    // Batch 2 never runs: the takeover NACKs it and lets go of shift.
+    say(
+        &mut brain,
+        "computer.commands",
+        &cmds(&[("c2", "press f24"), ("c3", "release shift")]),
+    );
+    c.pump(Duration::from_secs(5)).unwrap();
+    let sent = drain(&mut brain);
+    let nack = sent
+        .iter()
+        .find(|t| t.contains("\"computer.input.nack\""))
+        .unwrap_or_else(|| panic!("no takeover NACK in {sent:#?}"));
+    assert!(
+        nack.contains("\"user-input\"") && nack.contains("\"c2\"") && nack.contains("\"shift\""),
+        "{nack}"
+    );
+    let results = sent
+        .iter()
+        .find(|t| t.contains("\"computer.command.results\""))
+        .unwrap_or_else(|| panic!("no results in {sent:#?}"));
+    assert!(results.contains("interrupted by the user"), "{results}");
+    assert!(!results.contains("\"ok\":true"), "{results}");
+    assert!(!lshift_down(), "takeover let go of shift");
+}

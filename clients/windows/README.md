@@ -89,8 +89,10 @@ field, a Password field holding a known secret, a button), binds to the
 fixture in Private mode, types into the field and presses the button through
 UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
-frame is a JPEG of the primary display, and the hooks turn the user's Esc
-twice into a stop while ignoring the agent's own tagged Esc.
+frame is a JPEG of the primary display, the hooks turn the user's Esc
+twice into a stop while ignoring the agent's own tagged Esc, and moving the
+mouse while the agent holds a key in drive mode takes over: the next batch
+never runs and the key is let go.
 
 ## What has never run on real Windows
 
