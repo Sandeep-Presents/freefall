@@ -44,6 +44,16 @@ pub fn allow_restore_token(private: bool, remote: bool) -> bool {
     !private && !remote
 }
 
+/// ScreenCast v4 added `persist_mode` and `restore_token` to SelectSources.
+pub fn supports_persist_mode(version: u32) -> bool {
+    version >= 4
+}
+
+/// ScreenCast v2 added `AvailableCursorModes`; check the embedded cursor bit.
+pub fn supports_embedded_cursor(cursor_modes: u32) -> bool {
+    (cursor_modes & CURSOR_EMBEDDED) != 0
+}
+
 /// Clean a restore token read from disk or returned by the portal. Rejects
 /// empty values, control characters, and oversized strings.
 pub fn sanitize_restore_token(raw: &str) -> Option<String> {
@@ -222,6 +232,14 @@ mod tests {
         assert!(!allow_restore_token(true, false));
         assert!(!allow_restore_token(false, true));
         assert!(!allow_restore_token(true, true));
+        assert!(!supports_persist_mode(0));
+        assert!(!supports_persist_mode(3));
+        assert!(supports_persist_mode(4));
+        assert!(supports_persist_mode(6));
+        assert!(!supports_embedded_cursor(0));
+        assert!(!supports_embedded_cursor(1));
+        assert!(supports_embedded_cursor(2));
+        assert!(supports_embedded_cursor(3));
 
         assert_eq!(sanitize_restore_token("  tok-123\n"), Some("tok-123".into()));
         assert_eq!(sanitize_restore_token("   "), None);

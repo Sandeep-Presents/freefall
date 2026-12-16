@@ -7,9 +7,9 @@
 //! `pipewire` feature.
 
 use std::collections::HashMap;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,6 +138,27 @@ impl Portal {
         Self::session_handle(&r)
     }
 
+    fn screencast_caps(&self) -> (u32, u32) {
+        let Ok(msg) = self.conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &("org.freedesktop.portal.ScreenCast",),
+        ) else {
+            return (0, 0);
+        };
+        let Ok(props): Result<HashMap<String, OwnedValue>, _> = msg.body().deserialize() else {
+            return (0, 0);
+        };
+        let version = props.get("version").and_then(|v| parse_u32(v)).unwrap_or(0);
+        let cursor_modes = props
+            .get("AvailableCursorModes")
+            .and_then(|v| parse_u32(v))
+            .unwrap_or(0);
+        (version, cursor_modes)
+    }
+
     fn select_sources(
         &mut self,
         handle: &ObjectPath<'_>,
@@ -179,24 +200,16 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
+        let (sc_version, cursor_modes) = self.screencast_caps();
+        let cursor = portal::supports_embedded_cursor(cursor_modes);
         let token_path = portal::allow_restore_token(private, remote)
             .then(|| portal::restore_token_path(&|k| std::env::var(k).ok()))
             .flatten();
-        let persist = token_path.is_some();
-        let saved_token = token_path.as_deref().and_then(load_restore_token);
-        let mut select_err = self.select_sources(&handle, private, true, persist, saved_token.as_deref());
-        if select_err.is_err() {
-            // Some backends lack embedded cursor support; keep persistence if enabled.
-            select_err = self.select_sources(&handle, private, false, persist, saved_token.as_deref());
-        }
-        if select_err.is_err() && persist {
-            // Older ScreenCast portals (< v4) reject persist_mode / restore_token.
-            select_err = self.select_sources(&handle, private, true, false, None);
-        }
-        if select_err.is_err() && persist {
-            select_err = self.select_sources(&handle, private, false, false, None);
-        }
-        select_err?;
+        let persist = token_path.is_some() && portal::supports_persist_mode(sc_version);
+        let saved_token = persist
+            .then(|| token_path.as_deref().and_then(load_restore_token))
+            .flatten();
+        self.select_sources(&handle, private, cursor, persist, saved_token.as_deref())?;
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
@@ -206,7 +219,7 @@ impl Portal {
         if private {
             portal::validate_private_source(&stream)?;
         }
-        if let Some(path) = token_path.as_deref() {
+        if persist && let Some(path) = token_path.as_deref() {
             match parse_restore_token(&results) {
                 Some(new_token) => save_restore_token(path, &new_token),
                 None => clear_restore_token(path),
@@ -234,6 +247,14 @@ impl Portal {
     }
 }
 
+fn parse_u32(v: &Value) -> Option<u32> {
+    let v = if let Value::Value(inner) = v { &**inner } else { v };
+    match v {
+        Value::U32(n) => Some(*n),
+        _ => None,
+    }
+}
+
 fn parse_restore_token(results: &HashMap<String, OwnedValue>) -> Option<String> {
     let raw = results.get("restore_token")?;
     let val = if let Value::Value(inner) = &**raw {
@@ -247,12 +268,36 @@ fn parse_restore_token(results: &HashMap<String, OwnedValue>) -> Option<String> 
     }
 }
 
+fn is_real_dir(dir: &Path) -> bool {
+    fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
 fn load_restore_token(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > (portal::MAX_RESTORE_TOKEN_LEN + 64) as u64 {
+    let parent = path.parent()?;
+    if !is_real_dir(parent) {
         return None;
     }
-    let raw = fs::read_to_string(path).ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    let max_bytes = (portal::MAX_RESTORE_TOKEN_LEN + 64) as u64;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.file_type().is_file()
+        || opened.dev() != meta.dev()
+        || opened.ino() != meta.ino()
+        || opened.len() > max_bytes
+    {
+        return None;
+    }
+    let mut raw = String::new();
+    file.take(max_bytes + 1).read_to_string(&mut raw).ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
     portal::sanitize_restore_token(&raw)
 }
 
@@ -264,8 +309,17 @@ fn save_restore_token(path: &Path, token: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if DirBuilder::new().recursive(true).mode(0o700).create(parent).is_err() {
-        return;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return,
+        Err(_) => {
+            if DirBuilder::new().recursive(true).mode(0o700).create(parent).is_err() {
+                return;
+            }
+            if !is_real_dir(parent) {
+                return;
+            }
+        }
     }
     let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
@@ -286,7 +340,9 @@ fn save_restore_token(path: &Path, token: &str) {
 }
 
 fn clear_restore_token(path: &Path) {
-    let _ = fs::remove_file(path);
+    if path.parent().is_some_and(is_real_dir) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {
@@ -681,11 +737,26 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert_eq!(load_restore_token(&link), None);
 
+        // Symlinked parent directories are refused for both save and load.
+        let real_target = root.join("real-target");
+        fs::create_dir_all(&real_target).unwrap();
+        fs::set_permissions(&real_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let sym_parent = root.join("sym-freefall");
+        std::os::unix::fs::symlink(&real_target, &sym_parent).unwrap();
+        let sym_token = sym_parent.join("screencast-restore-token");
+        save_restore_token(&sym_token, "token-sym");
+        assert!(!real_target.join("screencast-restore-token").exists());
+        assert_eq!(fs::metadata(&real_target).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::write(real_target.join("screencast-restore-token"), "token-sym").unwrap();
+        assert_eq!(load_restore_token(&sym_token), None);
+
         // Clearing removes the file cleanly.
         clear_restore_token(&path);
         assert_eq!(load_restore_token(&path), None);
 
         // Parsing portal response results accepts valid strings and rejects bad ones.
+        assert_eq!(parse_u32(&Value::U32(6)), Some(6));
+        assert_eq!(parse_u32(&Value::from("6")), None);
         let mut results = HashMap::new();
         results.insert(
             "restore_token".to_string(),
