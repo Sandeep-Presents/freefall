@@ -53,6 +53,7 @@ class OpenAICompatibleProvider:
         vendor: str | None = None,
         think_off: bool = False,
         reasoning_effort: str = "",
+        extra_headers: dict[str, str] | None = None,
     ):
         if vendor:
             self.vendor = vendor
@@ -65,12 +66,14 @@ class OpenAICompatibleProvider:
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
+        self._extra_headers = dict(extra_headers) if extra_headers else {}
         self.base_url = base_url
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
-        h = {"content-type": "application/json"}
+        h = dict(self._extra_headers)
+        h["content-type"] = "application/json"
         if self._key:
             h["authorization"] = f"Bearer {self._key}"
         return h
@@ -139,4 +142,5 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         vendor=vendor,
         think_off=think_off,
         reasoning_effort=config.reasoning_effort,
+        extra_headers=config.extra_headers(vendor),
     )

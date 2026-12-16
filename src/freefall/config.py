@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -74,6 +75,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset(
     {
         "base_urls",
+        "headers",
         "keys",
         "key_envs",
         "decider",
@@ -264,6 +266,9 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Custom HTTP headers per vendor (e.g. [headers.openai-compatible]).
+    # Never accepted from ./freefall.toml and never allowed to carry credentials.
+    headers: dict[str, dict[str, str]] = field(default_factory=dict)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -299,6 +304,11 @@ class Config:
         if isinstance(think, list):
             return model in think
         return think is True
+
+    def extra_headers(self, vendor: str) -> dict[str, str]:
+        """Validated custom HTTP headers configured for `vendor`."""
+        raw = self.headers.get(vendor)
+        return _checked_header_map(vendor, raw) if raw else {}
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
@@ -355,6 +365,62 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# Credentials stay in environment variables ([keys]), never in config files,
+# and transport/framing headers belong to the HTTP client.
+FORBIDDEN_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "host",
+        "content-type",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "te",
+        "upgrade",
+    }
+)
+
+
+def _checked_header_map(vendor: str, value: Any) -> dict[str, str]:
+    """Validate one [headers.<vendor>] table."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'headers.{vendor}' must be a table of string header values, got {value!r}")
+    out: dict[str, str] = {}
+    seen_lower: set[str] = set()
+    for raw_name, raw_val in value.items():
+        if not isinstance(raw_name, str) or not _HEADER_NAME_RE.match(raw_name):
+            raise ValueError(f"config 'headers.{vendor}' has invalid header name {raw_name!r}")
+        low = raw_name.lower()
+        if low in FORBIDDEN_HEADERS:
+            raise ValueError(
+                f"config 'headers.{vendor}' may not set {raw_name!r} "
+                "(put API keys in environment variables via [keys], not in config)"
+            )
+        if low in seen_lower:
+            raise ValueError(f"config 'headers.{vendor}' sets header {raw_name!r} more than once")
+        if not isinstance(raw_val, str):
+            raise ValueError(f"config 'headers.{vendor}.{raw_name}' must be a string, got {raw_val!r}")
+        if any(ch in raw_val for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"config 'headers.{vendor}.{raw_name}' must not contain control characters")
+        seen_lower.add(low)
+        out[raw_name] = raw_val
+    return out
+
+
+def _checked_headers(value: Any) -> dict[str, dict[str, str]]:
+    """Validate [headers.<vendor>] tables."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'headers' must be a table, got {value!r}")
+    return {str(vendor).strip().lower(): _checked_header_map(str(vendor), table) for vendor, table in value.items()}
+
+
 def _checked_ollama(value: Any) -> dict[str, Any]:
     """[ollama] table: think = true | false | ["model", ...]."""
     if not isinstance(value, dict):
@@ -380,6 +446,13 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                     cfg.set_key_env(vendor, env_name)
             else:
                 cfg.base_urls.update(value)
+        elif key == "headers":
+            for vendor, hmap in _checked_headers(value).items():
+                dst = cfg.headers.setdefault(vendor, {})
+                for hname, hval in hmap.items():
+                    for existing in [k for k in dst if k.lower() == hname.lower()]:
+                        del dst[existing]
+                    dst[hname] = hval
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
