@@ -201,11 +201,16 @@ def test_summary_and_table_report_runs_success_rate_median_p95_and_failures():
         run(i=3, ok=False, end_to_first_ms=900),
         run(i=1, client="overlay", end_to_first_ms=500, decided_to_posted_ms=650),
     ]
+    results[2].guard_held = 2
+    results[2].guard_blocked = 1
+    results[2].guard_tripped = "test"
     results[2].notes.append("TimeoutError: no result")
     rows = {(row["mode"], row["client"]): row for row in bench_live.summary(results)}
     head = rows[("planner", "headless")]
     assert head["runs"] == 3 and head["verified"] == 2 and head["success_rate"] == 0.667
     assert head["failed_runs"] == [3]
+    assert head["guard_tripped_runs"] == [3]
+    assert (head["guard_checked"], head["guard_held"], head["guard_blocked"]) == (1, 2, 1)
     assert head["end_to_first_ms"] == {"n": 3, "median": 300, "p95": 900}
     assert head["decided_to_posted_ms"] == {"n": 2, "median": 50.0, "p95": 60}
     assert rows[("planner", "overlay")]["decided_to_posted_ms"]["median"] == 650
@@ -250,6 +255,8 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
             return run(mode, i, client, ok=client == "headless", end_to_first_ms=100 * i)
 
     monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    pause = AsyncMock()
+    monkeypatch.setattr(bench_live.asyncio, "sleep", pause)
     args = build_parser().parse_args(
         [
             "bench",
@@ -268,9 +275,12 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
             "headless,overlay",
             "--pause",
             "0",
+            "--json",
+            str(tmp_path / "results.json"),
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 1  # an overlay run failed
+    assert pause.await_count == 3
     assert seen == [
         ("planner", "headless", 1),
         ("planner", "overlay", 1),
@@ -283,6 +293,13 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ("overlay", 2, 0),
     ]
     assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
+
+    pause.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(bench_live.bench_live(args, Config()))
+    partial = json.loads((tmp_path / "partial-results.json").read_text())
+    assert partial["runs"] == data["runs"][:1]
+    assert json.loads((tmp_path / "results.json").read_text()) == data
 
 
 def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
@@ -313,3 +330,40 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_bench_rejects_truncated_input(tmp_path):
+    path = tmp_path / "short.wav"
+    write_wav(path, bytes(960), 24000)
+    path.write_bytes(path.read_bytes()[:-2])
+    with pytest.raises(ValueError, match="incomplete benchmark WAV"):
+        bench_live.read_wav(path)
+
+
+def test_failed_report_preserves_prior_run(tmp_path, monkeypatch):
+    path = tmp_path / "results.json"
+    path.write_text("previous")
+
+    def fail(data, stream, **kwargs):
+        stream.write("{")
+        raise OSError("out of space")
+
+    monkeypatch.setattr(bench_live.json, "dump", fail)
+    with pytest.raises(OSError, match="out of space"):
+        bench_live._write_report(path, [])
+    assert path.read_text() == "previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_summary_rates_weight_by_active_time():
+    rows = [run(i=i) for i in range(3)]
+    rows[0].active_s, rows[0].frames_to_model = 10, 20
+    rows[1].active_s, rows[1].frames_to_model = 50, 10
+    rows[0].cost_usd, rows[1].cost_usd = 0.2, 0.4
+    rows[1].ok = False
+    summary = bench_live.summary(rows)[0]
+    assert summary["cost_per_active_min"] == 0.6
+    assert summary["cost_per_verified_run"] == 0.6
+    assert bench_live.summary(rows[1:])[0]["cost_per_verified_run"] is None
+    assert summary["frames_per_min"] == 30 and summary["measured_runs"] == 2
+    assert bench_live.summary(rows[2:])[0]["frames_per_min"] is None

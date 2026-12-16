@@ -105,7 +105,11 @@ def read_wav(path: Path) -> tuple[bytes, int]:
     with wave.open(str(path)) as w:
         if w.getsampwidth() != 2 or w.getnchannels() != 1:
             raise ValueError("need 16-bit mono WAV")
-        return resample(w.readframes(w.getnframes()), w.getframerate(), WIRE_RATE), WIRE_RATE
+        frames = w.getnframes()
+        pcm = w.readframes(frames)
+        if len(pcm) != frames * 2 or w.readframes(1):
+            raise ValueError("incomplete benchmark WAV samples")
+        return resample(pcm, w.getframerate(), WIRE_RATE), WIRE_RATE
 
 
 def voiced_span(pcm: bytes, rate: int, threshold_db: float = -40.0) -> tuple[float, float]:
@@ -530,10 +534,19 @@ def p95(xs):
     return xs[max(0, math.ceil(0.95 * len(xs)) - 1)] if xs else None
 
 
+def _latency_stats(values) -> dict:
+    xs = sorted(v for v in values if v is not None)
+    n = len(xs)
+    if not n:
+        return {"n": 0, "median": None, "p95": None}
+    middle = xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+    return {"n": n, "median": middle, "p95": xs[math.ceil(0.95 * n) - 1]}
+
+
 def spread(values) -> str:
     """'median / p95 (n)' over the runs that have the value."""
-    vs = [v for v in values if v is not None]
-    return f"{_fmt(median(vs))} / {_fmt(p95(vs))} ({len(vs)})" if vs else "-"
+    stats = _latency_stats(values)
+    return f"{_fmt(stats['median'])} / {_fmt(stats['p95'])} ({stats['n']})" if stats["n"] else "-"
 
 
 def success_rate(rs) -> str:
@@ -552,8 +565,7 @@ def summary(results: list[RunResult]) -> list[dict]:
         "decided_to_posted_ms",
         "posted_to_acked_ms",
     )
-    for col in _columns(results):
-        rs = [r for r in results if _col(r) == col]
+    for rs in _groups(results).values():
         row = {
             "mode": rs[0].mode,
             "client": rs[0].client,
@@ -561,10 +573,20 @@ def summary(results: list[RunResult]) -> list[dict]:
             "verified": sum(r.ok for r in rs),
             "success_rate": round(sum(r.ok for r in rs) / len(rs), 3),
             "failed_runs": [r.run for r in rs if not r.ok],
+            "guard_tripped_runs": [r.run for r in rs if r.guard_tripped],
+            "guard_checked": sum(r.guard_passed + r.guard_blocked for r in rs),
+            "guard_held": sum(r.guard_held for r in rs),
+            "guard_blocked": sum(r.guard_blocked for r in rs),
         }
+        measured = [r for r in rs if r.active_s > 0]
+        active = sum(r.active_s for r in measured)
+        row["measured_runs"] = len(measured)
+        cost = sum(r.cost_usd for r in measured)
+        row["cost_per_active_min"] = round(60 * cost / active, 4) if active else None
+        row["cost_per_verified_run"] = round(cost / verified, 5) if (verified := sum(r.ok for r in measured)) else None
+        row["frames_per_min"] = round(60 * sum(r.frames_to_model for r in measured) / active, 1) if active else None
         for k in keys:
-            vs = [getattr(r, k) for r in rs if getattr(r, k) is not None]
-            row[k] = {"n": len(vs), "median": median(vs), "p95": p95(vs)}
+            row[k] = _latency_stats(getattr(r, k) for r in rs)
         out.append(row)
     return out
 
@@ -573,9 +595,12 @@ def _col(r: RunResult) -> str:
     return r.mode if r.client == "headless" else f"{r.mode} ({r.client})"
 
 
-def _columns(results: list[RunResult]) -> list[str]:
-    seen = list(dict.fromkeys(_col(r) for r in results))
-    return sorted(seen, key=lambda c: (not c.startswith("live"), "(" in c, c))
+def _groups(results: list[RunResult]) -> dict[str, list[RunResult]]:
+    groups: dict[str, list[RunResult]] = {}
+    for result in results:
+        groups.setdefault(_col(result), []).append(result)
+    order = sorted(groups, key=lambda c: (not c.startswith("live"), "(" in c, c))
+    return {col: groups[col] for col in order}
 
 
 def table(results: list[RunResult]) -> str:
@@ -597,12 +622,12 @@ def table(results: list[RunResult]) -> str:
         ("Frames held by the guard, new size (total)", lambda rs: str(sum(r.guard_held for r in rs))),
         ("Frames blocked by the guard (total)", lambda rs: str(sum(r.guard_blocked for r in rs))),
     ]
-    cols = _columns(results)
+    cols = _groups(results)
     head = "| Over runs (median unless stated) | " + " | ".join(cols) + " |"
     sep = "|---|" + "---:|" * len(cols)
     lines = [head, sep]
     for name, fn in rows:
-        lines.append(f"| {name} | " + " | ".join(fn([r for r in results if _col(r) == c]) for c in cols) + " |")
+        lines.append(f"| {name} | " + " | ".join(fn(rs) for rs in cols.values()) + " |")
     failed = [f"{_col(r)} run {r.run}: {'; '.join(r.notes)[:160] or 'not verified'}" for r in results if not r.ok]
     if failed:
         lines += ["", "Failed runs (all kept in results.json):"] + [f"  {f}" for f in failed]
@@ -613,6 +638,15 @@ def _fmt(v, nd=0):
     if v is None:
         return "-"
     return f"{v:.{nd}f}" if nd else f"{v:.0f}"
+
+
+def _write_report(out: Path, results: list[RunResult]) -> None:
+    target = out.resolve()
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / "report.json"
+        with staged.open("w", encoding="utf-8") as f:
+            json.dump({"summary": summary(results), "runs": [asdict(r) for r in results]}, f, indent=1)
+        staged.replace(target)
 
 
 async def bench_live(args, cfg: Config) -> int:
@@ -647,11 +681,12 @@ async def bench_live(args, cfg: Config) -> int:
     results: list[RunResult] = []
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     tripped = None
+    combinations = [(m, c) for c in clients for m in modes]
     try:
         for i in range(1, args.runs + 1):
             if tripped:
                 break
-            for mode, client in [(m, c) for c in clients for m in modes]:
+            for index, (mode, client) in enumerate(combinations):
                 if tripped:
                     break
                 try:
@@ -683,19 +718,26 @@ async def bench_live(args, cfg: Config) -> int:
                     tripped = f"{_col(r)} run {i}: {r.guard_tripped}"
                     print(f"FRAME GUARD TRIPPED ({tripped}); stopping the whole bench")
                     break
-                await asyncio.sleep(args.pause)
+                if i < args.runs or index + 1 < len(combinations):
+                    await asyncio.sleep(args.pause)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        if results:
+            _write_report(out_dir / "partial-results.json", results)
+        raise
     finally:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
         bench.server.close()
     print()
     print(table(results))
     out = out_dir / "results.json"
-    out.write_text(
-        json.dumps({"summary": summary(results), "runs": [asdict(r) for r in results]}, indent=1), encoding="utf-8"
-    )
+    _write_report(out, results)
     print(f"\nraw results: {out}")
     if args.json:
-        shutil.copy(out, args.json)
+        target = Path(args.json)
+        if target.is_dir():
+            target /= out.name
+        if not target.exists() or not target.samefile(out):
+            shutil.copy(out, target)
     if tripped:
         print(f"\nFRAME GUARD TRIPPED: {tripped}. The bench stopped; nothing after that frame reached a model.")
         return 3
