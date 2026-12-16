@@ -8,8 +8,8 @@ brain Python) and FREEFALL_CLIENT (freefall-linux).
 The window starts its own brain on a free loopback port with the ChatGPT plan
 provider (the user's Codex CLI) and gpt-6-luna: Codex refuses its newest
 models (gpt-6.2-astra, gpt-6.3-astra) inside Freefall, and `chatgpt:default`
-takes the user's Codex default, which may be one of them. That way it never meets another brain or a port
-conflict. The brain exits with the window: it gets FREEFALL_EXIT_WITH_APP=1
+takes the user's Codex default, which may be one of them. That way it never
+meets another brain or a port conflict. The brain exits with the window: it gets FREEFALL_EXIT_WITH_APP=1
 and a stdin pipe that closes when this process ends, even on a crash. Each
 question is one dry-run, full-screen client run; nothing reaches the screen
 before the user asks.
@@ -17,14 +17,17 @@ before the user asks.
 
 import collections
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 BRAIN_CODE = "import sys; from freefall.cli import main; sys.argv[0] = 'freefall-brain'; sys.exit(main())"
 LOGIN_CODE = (
-    "from freefall.providers import chatgpt as c; p = c.find_codex(); print(c.login_status(p) if p else 'missing')"
+    "from freefall.config import load_config; from freefall.providers import chatgpt as c; "
+    "p = c.find_codex(load_config()); print(c.login_status(p) if p else 'missing')"
 )
 PROVIDER = "chatgpt:gpt-6-luna"
 READY = "brain listening on "
@@ -32,9 +35,11 @@ SECONDS = 120  # one question; Codex can take a while to answer
 
 PROVIDER_NOTE = "Screenshots of your full screen go to ChatGPT (OpenAI) through your Codex sign-in."
 LOGIN_PROBLEMS = {
-    "signed-out": "Codex is not signed in. Run `codex login` in a terminal, then reopen Freefall.",
-    "missing": "Freefall needs the Codex CLI. Install it, run `codex login`, then reopen Freefall.",
+    "signed-out": "Codex is not signed in. Run `codex login` in a terminal, then close this window and open Freefall again.",
+    "missing": "Freefall needs the Codex CLI. Install it, run `codex login`, then close this window and open Freefall again.",
 }
+CLOSING = ("stopped: ", "released: ")  # the client's last lines, after the replies
+TASK_FAILED = re.compile(r"\btask \S+ [\w-]+: (.+)")  # error, timeout, refused, max_turns, ...
 
 
 def free_port() -> int:
@@ -58,8 +63,14 @@ def login_problem(state: str) -> str | None:
 
 
 def answer_text(stdout: str) -> str:
-    """The model's replies: the client's `say: ` lines."""
-    return "\n".join(line[5:] for line in stdout.splitlines() if line.startswith("say: "))
+    """The model's replies. The client prints each reply once after `say: `,
+    so a reply with line breaks goes on over lines with no prefix."""
+    lines = stdout.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("say: ")), len(lines))
+    said = [line[5:] if line.startswith("say: ") else line for line in lines[start:]]
+    while said and said[-1].startswith(CLOSING):
+        said.pop()
+    return "\n".join(said)
 
 
 def error_text(stderr: str) -> str:
@@ -70,9 +81,11 @@ def error_text(stderr: str) -> str:
 
 
 def brain_error(lines) -> str:
-    """The brain's last `error: ` reason (a refused model, an expired Codex
-    sign-in), cut short; the client only says the task stopped."""
+    """The brain's last failure reason (a refused model, an expired Codex
+    sign-in, a time limit), cut short; the client only says the task stopped."""
     for line in reversed(list(lines)):
+        if m := TASK_FAILED.search(line):
+            return m[1][:300]
         if "error: " in line:
             return line.split("error: ", 1)[1][:300]
     return ""
@@ -128,6 +141,9 @@ class Brain:
                 self.proc.wait(5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
+        if self.proc:  # SIGTERM skips the brain's own cleanup of its control socket
+            (Path.home() / ".freefall" / f"control-{self.port}.sock").unlink(missing_ok=True)
 
 
 def main() -> int:

@@ -3,6 +3,8 @@ The GTK part needs a desktop; these run anywhere."""
 
 import importlib.util
 import socket
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,6 +51,11 @@ def test_answer_text_keeps_only_replies():
     assert prompt.answer_text("session s1 with brain\n") == ""
 
 
+def test_answer_text_keeps_a_reply_with_line_breaks():
+    out = "session s1 with brain\nsay: Two items:\n- one\n- two\nstopped: Esc pressed twice\nreleased: shift\n"
+    assert prompt.answer_text(out) == "Two items:\n- one\n- two"
+
+
 def test_error_text():
     assert prompt.error_text("Freefall is sharing...\nerror: screen permission denied\n") == "screen permission denied"
     assert prompt.error_text("unknown argument --x\n") == "unknown argument --x"
@@ -63,4 +70,19 @@ def test_brain_error_takes_the_last_reason():
     ]
     assert prompt.brain_error(lines) == "Model call failed (chatgpt:x): Codex error: not signed in"
     assert prompt.brain_error(["brain listening on ws://x"]) == ""
+    assert prompt.brain_error(["task 3 timeout: Task exceeded its time limit"]) == "Task exceeded its time limit"
+    assert prompt.brain_error(["task 4 max_turns: Too many steps"]) == "Too many steps"
     assert len(prompt.brain_error(["error: " + "x" * 900])) == 300
+
+
+def test_stop_removes_the_control_socket(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sock = tmp_path / ".freefall" / "control-5000.sock"
+    sock.parent.mkdir()
+    sock.touch()
+    brain = prompt.Brain(sys.executable)
+    brain.port = 5000
+    brain.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    brain.stop()
+    assert brain.proc.poll() is not None
+    assert not sock.exists()
