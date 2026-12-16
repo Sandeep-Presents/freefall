@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, Iterable, Protocol, TextIO
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -44,7 +44,18 @@ from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, unreadable_reply
 from ..redact import error_text
-from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import (
+    AX_FOCUS_FAILED,
+    CHORD_MODIFIERS,
+    FOCUS_KEYS,
+    MODIFIER_KEYS,
+    TEXT_VERBS,
+    SafetyGate,
+    Verdict,
+    _unside,
+    leaves_field_at,
+    typed_key,
+)
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -202,65 +213,118 @@ SYSTEM_COMBOS_MACOS = [
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
 # app's own completion shortcut.
+#
+# `GLOBAL_EXACT_COMBOS` are matched with `fn`/`globe` ignored (so bare
+# `win`/`super`, macOS `cmd+space`, and macOS system focus/VoiceOver/Dock
+# shortcuts match without catching unrelated app-local chords like
+# `cmd+shift+space` or `ctrl+shift+f2`); `GLOBAL_COMBOS` match any chord
+# containing the listed keys so extra modifiers cannot slip past (e.g.
+# Ctrl+Shift+Esc, Alt+Shift+Tab, Cmd+Shift+Tab, Win+Shift+S, Cmd+Option+Esc,
+# Ctrl+Cmd+Q).
+GLOBAL_EXACT_COMBOS = {
+    "macos": [{"cmd", "space"}, {"cmd", "option", "space"}, *SYSTEM_COMBOS_MACOS],
+    "windows": [{"cmd"}],
+    "linux": [{"cmd"}],
+}
 GLOBAL_COMBOS = {
     "macos": [
-        {"cmd", "space"},
-        {"cmd", "option", "space"},
         {"cmd", "tab"},
-        {"cmd", "shift", "tab"},
         *SESSION_COMBOS_MACOS,
-        *SYSTEM_COMBOS_MACOS,
     ],
     "windows": [
-        {"cmd"},
-        {"cmd", "s"},
-        {"cmd", "r"},
-        {"cmd", "tab"},
+        *(
+            {"cmd", k}
+            for k in (
+                "s",
+                "q",
+                "r",
+                "e",
+                "d",
+                "m",
+                "x",
+                "i",
+                "l",
+                "v",
+                "tab",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+                "8",
+                "9",
+            )
+        ),
         {"control", "escape"},
         {"option", "tab"},
-        {"option", "shift", "tab"},
+        {"option", "escape"},
     ],
     "linux": [
-        {"cmd"},
         {"cmd", "space"},
         {"cmd", "tab"},
+        {"cmd", "l"},
+        {"cmd", "d"},
         {"option", "tab"},
-        {"option", "shift", "tab"},
+        {"option", "escape"},
         {"option", "f2"},
     ],
 }
 
 
-# macOS screenshot chords: cmd+shift+3/4/5 save or (with control) copy
-# the whole screen or a part of it, outside the shared app.
-SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (set(), {"control"})]
+# Screenshot / screen-capture chords refused in Private Drive (save or copy the
+# whole screen outside the shared app), matched by subset so adding control or
+# another modifier cannot bypass them.
+SCREENSHOT_COMBOS = {
+    "macos": [{"cmd", "shift", k} for k in ("3", "4", "5")],
+    "windows": [{"cmd", "shift", "s"}, {"cmd", "g"}, {"cmd", "option", "r"}],
+    "linux": [],
+}
 
 
-def chord_keys(keys: list[str]) -> set[str]:
+def chord_keys(keys: Iterable[str]) -> set[str]:
     """The keys of a chord as compared: right-hand modifiers as left, fn and
     globe dropped (only control, cmd, option, shift and the main key count)."""
-    out = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in keys}
-    return out - {"fn", "globe"}
+    return {_unside(k) for k in keys} - {"fn", "globe"}
 
 
-def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
-    if global_shortcut(cmd, platform):
+def _shortcut_chords(cmd: Command, held: Iterable[str] = ()) -> list[set[str]]:
+    """Key chords `cmd` puts down together with keys already held (`hold`
+    earlier in the run, or keys the client reports down). Mirrors
+    `SafetyGate.keys_down` / `SafetyGate.closes` so splitting a shortcut
+    across `hold` and `press`, `hold`, or `type` cannot slip past."""
+    held_keys = chord_keys(held) - {"mouse"}
+    if cmd.verb == "press":
+        return [chord_keys(cmd.args["keys"]) | held_keys]
+    if cmd.verb == "hold" and cmd.args.get("key") != "mouse":
+        return [chord_keys([str(cmd.args["key"])]) | held_keys]
+    if cmd.verb in TEXT_VERBS and (held_keys & CHORD_MODIFIERS):
+        return [held_keys | {"escape" if ch == "\x1b" else typed_key(ch)} for ch in cmd.args["text"]]
+    return []
+
+
+def private_drive_shortcut(cmd: Command, platform: str | None = None, held: Iterable[str] = ()) -> bool:
+    """True for a line Private Drive refuses: a system-wide shortcut or a
+    screenshot chord (whether sent in one `press` or split across `hold` and
+    `press`/`hold`/`type`)."""
+    if global_shortcut(cmd, platform, held=held):
         return True
-    if cmd.verb != "press" or resolve_platform(platform) != "macos":
-        return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in SCREENSHOT_COMBOS
+    combos = SCREENSHOT_COMBOS[resolve_platform(platform)]
+    return any(c <= keys for keys in _shortcut_chords(cmd, held) for c in combos)
 
 
-def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` of a system-wide shortcut on this platform, such as
-    cmd+space on macOS or win or alt+tab on Windows."""
-    if cmd.verb != "press":
-        return False
-    keys = chord_keys(cmd.args["keys"])
-    return keys in GLOBAL_COMBOS[resolve_platform(platform)]
+def global_shortcut(cmd: Command, platform: str | None = None, held: Iterable[str] = ()) -> bool:
+    """True for a system-wide shortcut on this platform (such as cmd+space on
+    macOS, win/win+* or alt+tab on Windows, or super/alt+tab on Linux),
+    including chords formed with held keys."""
+    os_name = resolve_platform(platform)
+    exact = GLOBAL_EXACT_COMBOS[os_name]
+    subset = GLOBAL_COMBOS[os_name]
+    for keys in _shortcut_chords(cmd, held):
+        if keys in exact or any(c <= keys for c in subset):
+            return True
+    return False
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -589,18 +653,21 @@ class Brain:
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
         """Guide mode never acts: True for every line it does not allow.
-        Background mode: True for global shortcuts and the rest of their turn,
-        but never for the move back and release that let go of the mouse."""
+        Background and Private Drive: True for system shortcuts (and in Private
+        Drive, screenshot chords) — including chords formed with held keys —
+        and the rest of their turn, but never for the move back and release
+        that let go of held input."""
+        held = self.gate.held_keys()
         if (
             self.cfg.background
             and not self._releasing
-            and (self._refused_turn or global_shortcut(cmd, self.cfg.platform))
+            and (self._refused_turn or global_shortcut(cmd, self.cfg.platform, held=held))
         ):
             return True
         if (
             self.cfg.private_drive
             and not self._releasing
-            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform))
+            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform, held=held))
         ):
             return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
@@ -915,6 +982,31 @@ class Brain:
         """Send `release mouse` without waiting for it to run. Commands run
         in this process here, so a move back cannot stall: nothing to do."""
 
+    async def _release_held_keys(self, timing: ActionTiming, frame: Frame) -> None:
+        """Release keyboard keys the agent holds after a refused shortcut ends
+        the turn, so a split `hold cmd` + refused `press space` never leaves a
+        modifier stuck down on the next turn. A held mouse button is left alone
+        here (letting go blindly could click whatever is under the pointer)."""
+        keys = sorted(self.gate.held - {"mouse"})
+        if not keys:
+            return
+        self._releasing = True
+        try:
+            for key in keys:
+                rel = parse_line(f"release {key}")
+                if not isinstance(rel, Command):
+                    continue
+                done = asyncio.get_running_loop().create_future()
+                done.set_result(Verdict("allow", "release held key after refused shortcut"))
+                now = self.clock.now()
+                t = ActionTiming(
+                    timing.turn, timing.index, f"{rel.raw}  [refused shortcut]", timing.frame_t, now, now, now, now
+                )
+                await self._dispatch(rel, t, frame, done)
+                self._planned_held.discard(key)
+        finally:
+            self._releasing = False
+
     async def _release_where_pressed(self, release: Command, timing: ActionTiming, frame: Frame) -> None:
         """A refused `release mouse` still leaves the button down, and letting
         go where the pointer is (Stop and Esc twice release every held
@@ -1228,13 +1320,16 @@ class Brain:
             return
         self._turn_verbs.add(cmd.verb)
         if self.refuses(cmd):
+            first_refusal = not self._refused_turn and not self.cfg.guide
             self._refuse(cmd, timing, assessment)
+            if first_refusal:
+                await self._release_held_keys(timing, frame)
             return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        if not self._releasing and cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
