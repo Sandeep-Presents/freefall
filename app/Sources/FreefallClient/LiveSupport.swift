@@ -47,40 +47,47 @@ public enum AXSearch {
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
-        var out: [(AXNode, AXElementInfo)] = []
         let windows = root.allWindows
-        // Open menus, popovers, sheets and dialogs are walked first, so the
-        // node and element caps never cut them for controls behind them.
-        // Only this app's tree: the same root, the same secure-field rule.
-        let transient = transientRoots(root, windows: windows)
-        // Each node with the nearest named ancestor and the dialog text it
-        // inherits (ElementContext), for the brain's safety gate, and the
-        // open container it sits in (`layer`).
-        // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
-        // An open container starts with the dialog text of the dialog it sits
-        // in (a popover in a "Delete account?" dialog window), as it would
-        // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        let transient = transientRoots(root, windows: windows).map {
+            (node: $0.node, layer: $0.layer, dialog: ElementContext.inheritedDialogText($0.node))
+        }
+        let found = collect(roots: windows, transient: transient, mapping: m, limit: limit, maxNodes: maxNodes,
+                            read: { $0.attributes($1) }, children: { $0.children },
+                            isSame: { CFEqual($0.element, $1.element) })
+        return (a.localizedName, found)
+    }
+
+    /// The same bounded walk for native AX handles and offline fixture nodes.
+    static func collect<Node>(roots: [Node], transient: [(node: Node, layer: String, dialog: String)] = [],
+                              mapping m: Mapping, limit: Int, maxNodes: Int,
+                              read: (Node, [String]) -> AXAttributes, children: (Node) -> [Node],
+                              isSame: (Node, Node) -> Bool = { _, _ in false }) -> [(Node, AXElementInfo)] {
+        var out: [(Node, AXElementInfo)] = []
+        // Preserve open-container priority, inherited safety context and the
+        // original walk caps. An open container is not walked twice.
+        var stack: [(Node, String, String, String?, Bool)] = roots.map { ($0, "", "", nil, false) }
+        stack += transient.reversed().map { ($0.node, "", $0.dialog, $0.layer, true) }
         var seen = 0
         while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
-            // An open container is walked once, from its own entry: not again
-            // from its window, nor from a dialog window it sits in (a popover
-            // or sheet inside a dialog).
-            if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
-            let role = n.role, subrole = n.subrole
+            if !isRoot, transient.contains(where: { isSame($0.node, n) }) { continue }
+            let identity = read(n, [kAXRoleAttribute, kAXSubroleAttribute])
+            let role = identity.string(kAXRoleAttribute) ?? "", subrole = identity.string(kAXSubroleAttribute) ?? ""
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
-            let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            let names = roles.contains(role) ? [kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute]
+                                            : [kAXTitleAttribute, kAXDescriptionAttribute]
+            let display = read(n, names)
+            let title = display.string(kAXTitleAttribute) ?? "", label = display.string(kAXDescriptionAttribute) ?? ""
+            if roles.contains(role), let f = display.frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
-                let id = n.identifier
-                let placeholder = n.string("AXPlaceholderValue") ?? ""
-                let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
-                let value = String((n.value ?? "").prefix(120))
+                let detail = read(n, [kAXIdentifierAttribute, "AXPlaceholderValue", kAXHelpAttribute, kAXValueAttribute])
+                let id = detail.string(kAXIdentifierAttribute) ?? ""
+                let placeholder = detail.string("AXPlaceholderValue") ?? ""
+                let help = String((detail.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
+                let value = String((detail.string(kAXValueAttribute) ?? "").prefix(120))
                 let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
                 if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
                     let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
@@ -95,11 +102,12 @@ public enum AXSearch {
             if !AXNode.textRoles.contains(role) {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
-                let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own)
+                    ? dialogText(roots: children(n), title: own, read: read, children: children) : dialog
+                stack.append(contentsOf: children(n).reversed().map { ($0, childAncestor, childDialog, layer, false) })
             }
         }
-        return (a.localizedName, out)
+        return out
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply
@@ -144,7 +152,23 @@ public enum AXSearch {
     /// never under a password field), for the gate: "Delete “Report 12”?
     /// This cannot be undone."
     static func dialogText(_ d: AXNode, title: String, maxNodes: Int = 80) -> String {
-        ElementContext.dialogText(of: d, title: title, maxNodes: maxNodes)
+        dialogText(roots: d.children, title: title, maxNodes: maxNodes, read: { $0.attributes($1) }, children: { $0.children })
+    }
+
+    static func dialogText<Node>(roots: [Node], title: String, maxNodes: Int = 80,
+                                 read: (Node, [String]) -> AXAttributes, children: (Node) -> [Node]) -> String {
+        var texts: [String] = []
+        var stack = Array(roots.reversed())
+        var seen = 0
+        while let n = stack.popLast(), seen < maxNodes {
+            seen += 1
+            let identity = read(n, [kAXRoleAttribute, kAXSubroleAttribute])
+            let role = identity.string(kAXRoleAttribute) ?? ""
+            if isSecure(role: role, subrole: identity.string(kAXSubroleAttribute) ?? "") { continue }
+            if role == "AXStaticText", let v = read(n, [kAXValueAttribute]).string(kAXValueAttribute), !v.isEmpty { texts.append(v) }
+            stack.append(contentsOf: children(n).reversed())
+        }
+        return ElementContext.dialogText(title: title, texts: texts)
     }
 
     /// The focused element of the app AX may read (`app(target:bound:)`):

@@ -12,11 +12,20 @@ public enum ElementReader {
     static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
 
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
-        let role = n.role
-        guard !role.isEmpty, let f = n.frame else { return nil }  // gone, or not on screen
-        let name = [n.title, n.label, n.string("AXPlaceholderValue") ?? "", n.identifier].joined(separator: "\u{1F}")
+        snapshot(pid: n.pid, read: n.attributes)
+    }
+
+    /// Both table construction and execution call this afresh. Geometry,
+    /// identity and enabled state travel together; no value or child is read.
+    static func snapshot(pid: pid_t, read: ([String]) -> AXAttributes) -> ElementSnapshot? {
+        let a = read([kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute,
+                      kAXDescriptionAttribute, "AXPlaceholderValue", kAXIdentifierAttribute, kAXEnabledAttribute])
+        let role = a.string(kAXRoleAttribute) ?? ""
+        guard !role.isEmpty, let f = a.frame else { return nil }  // gone, or not on screen
+        let name = [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXIdentifierAttribute]
+            .map { a.string($0) ?? "" }.joined(separator: "\u{1F}")
         return ElementSnapshot(role: role, name: name, frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
-                               enabled: n.enabled, pid: n.pid)
+                               enabled: a.enabled, pid: pid)
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
