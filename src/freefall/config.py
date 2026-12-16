@@ -55,6 +55,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
 
 FREEFALL_ENVS = {
     "FREEFALL_POINTER": "pointer",
+    "FREEFALL_BROWSER_LANE": "browser_lane",
     "FREEFALL_DEXTER_URL": "dexter_url",
     "FREEFALL_POINTER_GUARD_BOX": "pointer_guard_box",
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
@@ -83,6 +84,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "pointer",
+        "browser_lane",
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
@@ -221,6 +223,12 @@ class Config:
     # crop, so these are crop-relative): refuse any frame lit outside this box
     # (privacy.check). For benches and tests against one fixture app.
     pointer_guard_box: str = ""
+    # Browser lane (#135): "127.0.0.1:<port>" of a Chromium browser the user
+    # started themselves with --remote-debugging-port on a profile made for
+    # Freefall. "" = off (default): nothing connects anywhere. Loopback
+    # only; act/browser.py refuses any other host. FREEFALL_BROWSER_LANE
+    # sets it from the environment; a cloned repo's ./freefall.toml cannot.
+    browser_lane: str = ""
     # ws:// to a host that is not this Mac is refused unless this is set.
     dexter_allow_cleartext: bool = False
 
