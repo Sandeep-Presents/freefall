@@ -330,7 +330,12 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
+    vendor, _ = split_spec(cfg.provider)
+    if vendor == "openai-compatible":
+        src = cfg.api_key_source(vendor)
+        status = f"Using the key from ${src}." if src else "No key set. Some servers require one."
+        lines.append(f"Selected model: {cfg.provider}. {status}")
+    elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
@@ -389,6 +394,30 @@ def _host_app() -> str:
     }.get(term, term or "your terminal app")
 
 
+def _compatible_fix(cfg: Config, model: str, local_up: set[str], selected_pinged: bool) -> str | None:
+    """A custom server may accept requests without a key and has no default model to ping."""
+    vendor = "openai-compatible"
+    if not model:
+        return "Choose a model with openai-compatible:<model>."
+    try:
+        url = cfg.base_url(vendor)
+    except ValueError as exc:
+        return str(exc)
+    if not url:
+        return "Set the server URL with FREEFALL_OPENAI_COMPATIBLE_BASE_URL."
+    # An explicit ping already reports failures. Other providers' keys say nothing about this server.
+    if selected_pinged or cfg.api_key_source(vendor):
+        return None
+    # The default URL is also vLLM's. Count a local probe only for the same server.
+    if any(cfg.base_url_unchecked(v) == url for v in local_up if v in LOCAL_SERVERS):
+        return None
+    env = " or ".join(cfg.key_envs.get(vendor, [])) or "a key"
+    return (
+        f"Set {env} if the server requires a key. To check the model, add "
+        f"--ping --ping-spec {cfg.provider} to doctor (charges may apply)."
+    )
+
+
 def doctor_fixes(
     perms: list[tuple[str, str, str]],
     key_vendors: set[str],
@@ -396,6 +425,8 @@ def doctor_fixes(
     cfg: Config,
     host_app: str = "your terminal app",
     app: tuple[str | None, bool | None] = (None, None),
+    *,
+    selected_pinged: bool = False,
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
 
@@ -419,9 +450,13 @@ def doctor_fixes(
             f"{host_app}, then quit and reopen it. Shortcut: "
             f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'"
         )
-    vendor, _ = split_spec(cfg.provider)
+    vendor, model = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if vendor == "openai-compatible":
+        fix = _compatible_fix(cfg, model, local_up, selected_pinged)
+        if fix:
+            fixes.append(fix)
+    elif not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
@@ -655,14 +690,19 @@ def cmd_doctor(args) -> int:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
     failed_pings = []
+    selected_pinged = False
     if args.ping:
         print("\nPing (tiny text requests, provider charges may apply):")
         specs = args.ping_spec or _ping_specs(cfg)
+        if not args.ping_spec and split_spec(cfg.provider)[0] == "openai-compatible":
+            print(f"  Skipped the custom server. To test it separately, add --ping-spec {cfg.provider}.")
         for spec in specs:
             ok, message = asyncio.run(_ping(spec, cfg))
             print(f"  {spec:<40} {message}")
             if not ok:
                 failed_pings.append(spec)
+            if split_spec(spec) == split_spec(cfg.provider):
+                selected_pinged = True
     point_line, point_fix = pointer_check(cfg)
     print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
@@ -676,7 +716,7 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
+    fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection, selected_pinged=selected_pinged)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:

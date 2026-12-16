@@ -339,7 +339,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
-| `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>` | local or self-hosted servers |
+| `openai-compatible:<model>` | [local or hosted Chat Completions servers](#openai-compatible-servers) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
@@ -364,6 +365,29 @@ To remove a downloaded model, run `freefall speech-model remove <model>`, for ex
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
+
+### OpenAI-compatible servers
+
+Pick a model that reads images and streams Chat Completions. This example uses CommentLLM’s DeepSeek V4.1 Flash Abliterated. Set `COMMENTLLM_API_KEY` in your environment and save the following settings as `gateway.toml`.
+
+```toml
+provider = "openai-compatible:comment-deepseek-v4.1-flash"
+base_urls.openai-compatible = "https://api.commentllm.com/v1"
+keys.openai-compatible = "COMMENTLLM_API_KEY"
+reasoning_effort = "none"
+decider = "local"
+```
+
+Pass the file with `--config`. Freefall ignores keys and endpoints in an automatically loaded `./freefall.toml`. Clear any previous `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` override and `OPENAI_COMPATIBLE_API_KEY` fallback before switching servers.
+
+For another server, use its model ID and the base URL before `/chat/completions`. Omit the key setting for a keyless server and `reasoning_effort` for a server that does not support it.
+
+The explicit ping sends a short text request only. A dry run **sends your screen and task to the server** and never clicks or types. Both requests may incur charges.
+
+```bash
+freefall doctor --config gateway.toml --ping --ping-spec openai-compatible:comment-deepseek-v4.1-flash
+freefall run --config gateway.toml --dry-run --text "Describe the active window"
+```
 
 ## Why it feels fast
 
