@@ -1,6 +1,8 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  gnani:<model>           Gnani Vachana STT (default prisma-v3.0); `language_code` defaults to indic-auto
+  A bare vendor ("groq", "groq:") uses its default model (DEFAULT_STT_MODELS).
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
@@ -79,7 +81,7 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini", "gnani": "Gnani"}
 
 
 class MissingSTTKey(RuntimeError):
@@ -383,9 +385,59 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
+class GnaniTranscription:
+    """Gnani Vachana STT: multipart POST, key in X-API-Key-ID, WAV in `audio_file`."""
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        self.model = model or DEFAULT_STT_MODELS["gnani"]
+        self.name = f"gnani:{self.model}"
+        self._key = api_key
+        self.base_url = base_url
+        self.language = normalize_language(language)
+        self.last_ms = 0.0
+
+    def form(self) -> dict[str, str]:
+        return {"model": self.model, "language_code": self.language or "indic-auto"}
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if not self._key:
+            raise MissingSTTKey(self.name)
+        t0 = time.perf_counter()
+        resp = await client(self.base_url).post(
+            self.base_url,
+            headers={"X-API-Key-ID": self._key},
+            data=self.form(),
+            files={"audio_file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            timeout=httpx.Timeout(30.0),
+        )
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        if resp.status_code >= 400:
+            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise RuntimeError("STT Gnani: response is not JSON") from exc
+        for src in (body, body.get("data") if isinstance(body, dict) else None):
+            if isinstance(src, dict):
+                for key in ("transcript", "text", "transcription"):
+                    if isinstance(src.get(key), str):
+                        return src[key].strip()
+        raise RuntimeError("STT Gnani: no transcript in response")
+
+
+DEFAULT_STT_MODELS = {
+    "openai": "gpt-4o-mini-transcribe",
+    "groq": "whisper-large-v3-turbo",
+    "gnani": "prisma-v3.0",
+}
+
+
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    model = model or DEFAULT_STT_MODELS.get(vendor, "")
     language = getattr(config, "stt_language", "")
+    if vendor == "gnani":
+        return GnaniTranscription(model, config.api_key("gnani"), config.base_url("gnani"), language)
     if vendor == "fake":
         return FakeSTT(model)
     if vendor == LOCAL_VENDOR:

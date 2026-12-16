@@ -13,6 +13,7 @@ from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
+KEY_REQUIRED = {"groq"}  # hosted vendors; local ones (ollama, vllm, ...) run keyless
 # Thinking off on Ollama. /v1/chat/completions reads `reasoning_effort`
 # ("none" turns thinking off; GPT-OSS maps it to "low"); the native /api/chat
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
@@ -130,6 +131,8 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
+    if vendor in KEY_REQUIRED and not config.api_key(key_vendor):
+        raise ProviderError(f"no API key for {vendor}: set {' or '.join(config.key_envs.get(vendor, []))}")
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(

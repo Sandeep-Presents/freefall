@@ -22,6 +22,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "groq": "groq:meta-llama/llama-4-scout-17b-16e-instruct",
 }
 
 
@@ -273,8 +274,11 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "groq": "GROQ_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
+# Speech-only keys: not a planner, so not in KEY_ENV_FOR (doctor counts that as a usable model).
+STT_KEY_ENV_FOR = {"gnani": "GNANI_API_KEY"}
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
 # login Keychain (service ai.freefall.app, account = env var name) and reach
@@ -537,7 +541,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         fix = None
         if missing:
             fix = (
-                f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
+                f"Voice uses {cfg.stt}, which needs {(KEY_ENV_FOR | STT_KEY_ENV_FOR).get(key, 'a ' + key + ' key')}. Set it, or keep "
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
@@ -632,6 +636,8 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "groq",
+        "gnani",
         "vercel",
         "openai-compatible",
         "typesafe",
