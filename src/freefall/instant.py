@@ -1,5 +1,10 @@
 """Instant commands: a small English grammar matched before any model call.
 
+Brazilian Portuguese phrasings of the same commands are translated to this
+grammar first (see _from_portuguese): "role para baixo", "abra o Chrome",
+"digite "oi"", "aperte ctrl+t", "próxima aba", "clique duplo", "de novo",
+"recarregar a página", "nova aba", "desfazer" and so on.
+
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
@@ -90,6 +95,20 @@ _SHORTCUT_PHRASES = {
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
 }
+# Brazilian Portuguese, same rule: exact phrasing only.
+_SHORTCUT_PHRASES_PT = {
+    "find": (
+        r"(?:abr(?:a|e|ir)\s+(?:a\s+)?)?barra\s+de\s+(?:busca|pesquisa)"
+        r"|(?:buscar|busque|procurar|procure|pesquisar|pesquise)\s+na\s+p[aá]gina"
+    ),
+    "back": r"volt(?:ar|e|a)(?:\s+(?:uma\s+)?p[aá]gina)?|p[aá]gina\s+anterior",
+    "forward": r"avan[cç](?:ar|e|a)|avance|ir\s+para\s+frente",
+    "reload": r"(?:recarreg(?:ar|ue|a)|atualiz(?:ar|e|a))(?:\s+(?:a|esta|essa)\s+p[aá]gina)?",
+    "new_tab": r"(?:abr(?:a|e|ir)\s+)?(?:uma\s+)?nova\s+aba",
+    "undo": r"desfaz(?:er)?(?:\s+(?:isso|isto))?|desfa[cç]a(?:\s+(?:isso|isto))?",
+}
+for _name, _rx in _SHORTCUT_PHRASES_PT.items():
+    _SHORTCUT_PHRASES[_name] += "|" + _rx
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
 # Reply in Mail, cmd+[ outdents in code editors, cmd+t opens the Fonts panel
@@ -158,6 +177,188 @@ _REPEAT = re.compile(
 )
 
 
+# ------------------------------------------------------------ Portuguese (pt-BR)
+# Each Portuguese phrasing is rewritten to the English grammar above, so the
+# same limits apply (notches, pages, quoting, key names). A Portuguese verb
+# whose object reads like a task ("abra o Chrome e pesquise gatos") is not an
+# instant command: _NOT_INSTANT sends it to the model.
+_NOT_INSTANT = object()
+_PT_POLITE = re.compile(
+    r"^(?:por\s+favor[,\s]+|(?:voc[eê]\s+)?(?:pode|poderia|consegue)\s+|(?:ei|oi)[,\s]+freefall[,\s]+|freefall[,\s]+)+",
+    re.I,
+)
+# One separator before "por favor", as _PLEASE_SUFFIX: a run of [,\s]+ would
+# retry at every space of a long padded request.
+_PT_PLEASE_SUFFIX = re.compile(r"[,\s]por\s+favor[.!]*$", re.I)
+_PT_TASKY = re.compile(
+    r"\b(?:e|ent[aã]o|depois|em|no|na|nos|nas|num|numa|para|pra|pro|com|sobre|at[eé]|que|se|antes|ap[oó]s|quando|onde|aos?|às?|y)\b"
+    r"|[,;:!?]",
+    re.I,
+)
+_PT_ARTICLE = re.compile(
+    r"^(?:os?|as?|uma?|uns|umas|meus?|minhas?|est[ea]|ess[ea]|aquel[ea]|isto|isso|aquilo|el[ea]s?|nov[oa])\b", re.I
+)
+_PT_NOT_A_NAME = {"aba", "janela"}  # as "tab" and "window" in English
+_PT_OPEN = re.compile(r"^(?:abr(?:a|e|ir))\s+(.+)$", re.I | re.S)
+# "abre"/"abra"/"abrir" are Spanish too. An object that starts with a word
+# Portuguese does not have ("abre una pestaña nueva", "abre la carpeta") is
+# not a Portuguese command: leave it to the other grammars and the model.
+_ES_OBJECT = re.compile(r"^(?:el|la|los|las|una|unos|unas|mi|mis)\b", re.I)
+_PT_OPEN_PREFIX = re.compile(
+    r"^(?:(?:o|a|os|as|meu|minha|meus|minhas)\s+)?(?:(?:aplicativo|app|programa|pasta)\s+)?", re.I
+)
+_PT_TYPE = re.compile(r"^(?:digit(?:e|a|ar)|(escrev(?:a|e|er)))\s+(.+)$", re.I | re.S)
+_PT_PRESS = re.compile(
+    r"^(?:pression(?:e|a|ar)|apert(?:e|a|ar)|tecl(?:e|a|ar))\s+(?:(?:a|as)\s+)?(?:teclas?\s+)?(.+)$", re.I | re.S
+)
+_PT_KEYS = (
+    (re.compile(r"\bseta\s+(?:para\s+|pra\s+)?cima\b", re.I), "up"),
+    (re.compile(r"\bseta\s+(?:para\s+|pra\s+)?baixo\b", re.I), "down"),
+    (re.compile(r"\bseta\s+(?:para\s+(?:a\s+)?|pra\s+)?esquerda\b", re.I), "left"),
+    (re.compile(r"\bseta\s+(?:para\s+(?:a\s+)?|pra\s+)?direita\b", re.I), "right"),
+    (re.compile(r"\bespa[cç]o\b", re.I), "space"),
+)
+_PT_DOWN_UP = re.compile(r"^(?:(desc(?:e|a|er)|des[cç]a)|(sobe|suba|subir))\b", re.I)
+_PT_PAGES = r"(meia|uma|duas|tr[eê]s|quatro|cinco|\d{1,2})\s+p[aá]ginas?"
+_PT_SCROLL = re.compile(
+    r"^(?:rol(?:e|a|ar)|desliz(?:e|a|ar))(?:\s+a\s+(?:tela|p[aá]gina))?\s+(?:para|pra)\s+(baixo|cima)"
+    r"(?:\s+(\d{1,3})(?:\s+(?:vezes|passos|linhas))?"
+    r"|\s+(um\s+pouco|um\s+pouquinho|bastante|muito|mais)"
+    r"|\s+" + _PT_PAGES + r")?$",
+    re.I,
+)
+_PT_NUM = {
+    "meia": "half",
+    "uma": "one",
+    "duas": "two",
+    "três": "three",
+    "tres": "three",
+    "quatro": "four",
+    "cinco": "five",
+}
+_PT_AMOUNT = {
+    "um pouco": "a bit",
+    "um pouquinho": "a little bit",
+    "bastante": "a lot",
+    "muito": "a lot",
+    "mais": "more",
+}
+_PT_FIXED = (
+    (
+        re.compile(r"^p[aá]gina\s+(?:para|pra)\s+(baixo|cima)$", re.I),
+        lambda m: "page " + ("down" if m[1].lower() == "baixo" else "up"),
+    ),
+    (re.compile(r"^(?:pr[oó]xima|mais\s+uma)\s+(?:p[aá]gina|tela)$", re.I), lambda m: "another page"),
+    (
+        re.compile(r"^(?:(?:ir|v[aá])\s+(?:para|pra)\s+(?:a\s+)?)?(?:pr[oó]xima\s+aba|aba\s+seguinte)$", re.I),
+        lambda m: "next tab",
+    ),
+    (re.compile(r"^(?:(?:ir|v[aá])\s+(?:para|pra)\s+(?:a\s+)?)?aba\s+anterior$", re.I), lambda m: "previous tab"),
+    (
+        re.compile(
+            r"^(?:(?:d[aê]r?|d[eê])\s+)?mais\s+zoom$|^(?:aument(?:ar|e|a)|ampli(?:ar|e|a))\s+(?:o\s+)?zoom$", re.I
+        ),
+        lambda m: "zoom in",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:d[aê]r?|d[eê])\s+)?menos\s+zoom$|^(?:diminu(?:ir|a|i)|reduz(?:ir|a|e))\s+(?:o\s+)?zoom$", re.I
+        ),
+        lambda m: "zoom out",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:d[aê]r?|d[eê])\s+(?:um\s+)?)?(?:clique\s+duplo|duplo\s+clique|cli(?:que|ca|car)\s+duas\s+vezes)"
+            r"(?:\s+(?:aqui|a[ií]|nisso))?$",
+            re.I,
+        ),
+        lambda m: "double click",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:d[aê]r?|d[eê])\s+(?:um\s+)?)?(?:clique|cli(?:que|ca|car))\s+(?:com\s+o\s+)?(?:bot[aã]o\s+)?direito"
+            r"(?:\s+(?:aqui|a[ií]|nisso))?$",
+            re.I,
+        ),
+        lambda m: "right click",
+    ),
+    (re.compile(r"^(?:cli(?:que|ca|car))(?:\s+(?:aqui|a[ií]|nisso|nele|nela))?$", re.I), lambda m: "click"),
+    (
+        re.compile(
+            r"^(?:de\s+novo|outra\s+vez|novamente|mais\s+uma\s+vez|continu(?:e|a|ar)(?:\s+rolando)?|mais)$", re.I
+        ),
+        lambda m: "again",
+    ),
+    (
+        re.compile(r"^(?:(?:mais\s+)?um\s+pou(?:co|quinho)\s+mais|mais\s+um\s+pou(?:co|quinho))$", re.I),
+        lambda m: "a little more",
+    ),
+)
+
+
+def _from_portuguese(request: str):
+    """`request` rewritten to the English grammar, `request` itself when it is
+    not a Portuguese instant command, or _NOT_INSTANT when it is a Portuguese
+    command verb whose object reads like a task for the model."""
+    text = _PT_POLITE.sub("", request)
+    if text != request:
+        text = text.rstrip(" ?")  # "você pode rolar para baixo?" is a request, not a question
+    if please := _PT_PLEASE_SUFFIX.search(text):
+        text = text[: please.start()].rstrip(" \t\u00a0,")
+    if text != request and not text.strip():
+        return request
+    s = text.replace("’", "'").strip()
+    low = s.rstrip(" .!").strip().lower()
+    if not low:
+        return request
+    # Shortcut phrases ("abra uma nova aba", "voltar") stay as they are: the
+    # shortcut table matches them, gated to browsers.
+    if _SHORTCUT.match(low.lstrip("¡¿").strip()):
+        return low
+    if m := _PT_TYPE.match(s):
+        body = m[2].strip()
+        # "escreva" also asks to compose ("escreva um poema"): literal only when quoted.
+        if _quoted(body) is None and (m[1] or _PT_ARTICLE.match(body) or _PT_TASKY.search(body)):
+            return _NOT_INSTANT
+        return "type " + body
+    if m := _PT_PRESS.match(s.rstrip(" .!")):
+        chord = m[1].strip()
+        for rx, key in _PT_KEYS:
+            chord = rx.sub(key, chord)
+        return "press " + chord
+    if m := _PT_OPEN.match(s.rstrip(" .!")):
+        rest = m[1].strip()
+        if _ES_OBJECT.match(rest):
+            return request
+        if _quoted(rest) is not None:
+            return "open " + rest
+        if not any(c.isspace() for c in rest):  # one word: a link or an app
+            if _PT_ARTICLE.fullmatch(rest) or rest.lower() in _PT_NOT_A_NAME:
+                return _NOT_INSTANT
+            return "open " + rest
+        name = _PT_OPEN_PREFIX.sub("", rest, count=1).strip()
+        if not name or name.lower() in _PT_NOT_A_NAME or _PT_ARTICLE.match(name) or _PT_TASKY.search(name):
+            return _NOT_INSTANT
+        return "open " + name
+    low = _PT_DOWN_UP.sub(lambda m: "rolar para " + ("baixo" if m[1] else "cima"), low, count=1)
+    if m := _PT_SCROLL.match(low):
+        direction = "down" if m[1] == "baixo" else "up"
+        if m[2]:
+            return f"scroll {direction} {m[2]}"
+        if m[3]:
+            return f"scroll {direction} " + _PT_AMOUNT[re.sub(r"\s+", " ", m[3])]
+        if m[4]:
+            n = _PT_NUM.get(m[4], m[4])
+            if n == "half":
+                return f"scroll {direction} half a page"
+            return f"scroll {direction} {n} pages"
+        return f"scroll {direction}"
+    for rx, english in _PT_FIXED:
+        if m := rx.match(low):
+            return english(m)
+    return request
+
+
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
@@ -208,6 +409,10 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    translated = _from_portuguese(request)
+    if translated is _NOT_INSTANT:
+        return None
+    request = translated
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
