@@ -211,6 +211,36 @@ def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
     assert not leftovers(tmp_path)
 
 
+def test_linux_moves_the_verified_appimage_from_the_destination_directory(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    (dest / "freefall").write_bytes(b"old appimage")
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    mv = commands / "mv"
+    mv.write_text(
+        '#!/bin/sh\nif [ "$(dirname "$1")" != "$(dirname "$2")" ]; then exit 18; fi\nexec "$REAL_MV" "$@"\n',
+        encoding="utf-8",
+    )
+    mv.chmod(0o755)
+
+    result = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+        REAL_MV=shutil.which("mv") or "/bin/mv",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (dest / "freefall").read_bytes() == (linux_release / APPIMAGE).read_bytes()
+    assert sorted(path.name for path in dest.iterdir()) == ["freefall"]
+    assert not leftovers(tmp_path)
+
+
 def test_linux_bad_hash_installs_nothing(tmp_path, linux_release):
     write_sums(linux_release, {APPIMAGE: "f" * 64})
     dest = tmp_path / "bin"

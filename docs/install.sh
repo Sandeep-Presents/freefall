@@ -152,8 +152,13 @@ install_linux() {
   download_checked "$APPIMAGE_NAME"
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
-  chmod 755 "$TMP/$APPIMAGE_NAME"
-  mv "$TMP/$APPIMAGE_NAME" "$DEST/freefall" || fail "could not write $DEST/freefall"
+  # Stage on the destination filesystem so mv can replace the old file with
+  # a rename even when the download directory is on another volume.
+  STAGE=$(mktemp "$DEST/.freefall.installing.XXXXXX") || fail "cannot create a staging file in $DEST"
+  cp "$TMP/$APPIMAGE_NAME" "$STAGE" || fail "could not stage $DEST/freefall"
+  chmod 755 "$STAGE" || fail "could not make $DEST/freefall executable"
+  mv "$STAGE" "$DEST/freefall" || fail "could not write $DEST/freefall"
+  STAGE=""
   say "Installed $DEST/freefall"
   case ":$PATH:" in
     *":$DEST:"*) say "Run: freefall" ;;
