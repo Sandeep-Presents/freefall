@@ -283,3 +283,25 @@ def test_merge_keeps_ax_numbers_and_appends_page_rows():
     assert merged.table == "ax1"
     assert merged.get(1)["title"] == "AX" and merged.get(2)["source"] == "page"
     assert merge_page_table(None, page) is page
+
+
+def test_doctor_browser_check():
+    from freefall.cli import browser_check
+    from freefall.config import Config
+
+    line, fix = browser_check(Config())
+    assert line.startswith("off") and fix is None
+    line, fix = browser_check(Config(browser_lane="192.168.1.10:9222"))
+    assert line.startswith("MISCONFIGURED") and "loopback" in line and fix
+
+    async def up(_client):
+        return "tab open: Example"
+
+    line, fix = browser_check(Config(browser_lane="127.0.0.1:9222", browser_viewport="0,0,1280,800"), probe=up)
+    assert "ok, tab open: Example" in line and fix is None
+
+    async def down(_client):
+        raise RuntimeError("connection refused")
+
+    line, fix = browser_check(Config(browser_lane="127.0.0.1:9222"), probe=down)
+    assert line.startswith("NOT REACHABLE") and "never launches a browser" in fix
