@@ -134,14 +134,35 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
 
     b, sent = backend
     b.post(OSEvent("unicode", text="a\U0001f600"))
-    inputs = sent[-1]
-    assert len(inputs) == 6
+    # One SendInput call per character; the emoji's surrogate pair stays together.
+    assert len(sent) == 2
+    assert [len(inputs) for inputs in sent] == [2, 4]
+    inputs = [i for call in sent for i in call]
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [i.ki.dwFlags for i in inputs] == [
         W.KEYEVENTF_UNICODE,
         W.KEYEVENTF_UNICODE | W.KEYEVENTF_KEYUP,
     ] * 3
     assert all(i.ki.wVk == 0 and i.ki.dwExtraInfo == OUR_TAG for i in inputs)
+
+
+def test_unicode_is_sent_one_character_per_call_with_a_pause(monkeypatch):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    calls = []
+    sleeps = []
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 0x1C if vk == W.VK_NAMES["return"] else 0x0F)
+    b._dispatch = calls.append
+    monkeypatch.setattr(W.time, "sleep", sleeps.append)
+
+    b.post(OSEvent("unicode", text="abc"))
+    assert len(calls) == 3
+    assert [call[0].ki.wScan for call in calls] == [ord("a"), ord("b"), ord("c")]
+    assert all(len(call) == 2 for call in calls)
+    # A pause after each character, so one batch never carries two characters.
+    assert sleeps == [W.TYPE_GAP_MS / 1000.0] * 3
 
 
 def test_send_input_failure_surfaces_uipi(monkeypatch):

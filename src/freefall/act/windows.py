@@ -176,6 +176,13 @@ EXTENDED_VKS = frozenset(
 BUTTON_DOWN = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "middle": MOUSEEVENTF_MIDDLEDOWN}
 BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}
 
+# Typed text goes out one character per SendInput call, with this pause after
+# each character. One batch of KEYEVENTF_UNICODE records dropped and repeated
+# characters in Windows 11 Notepad while SendInput reported every record as
+# sent (public #939). The Rust client now paces typing the same way; the
+# brain's own Windows backend sends the same records, so it does too.
+TYPE_GAP_MS = 15
+
 
 class WindowsBackend:
     name = "sendinput"
@@ -257,20 +264,19 @@ class WindowsBackend:
             # Line breaks and tabs go as VK_RETURN / VK_TAB: most Windows controls
             # ignore a KEYEVENTF_UNICODE LF or TAB. Everything else is UTF-16 units.
             text = (e.text or "").replace("\r\n", "\n")
-            inputs = []
             for ch in text:
+                inputs: list[INPUT] = []
                 vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
                 if vk is not None:
                     inputs.extend(self._vk_inputs(vk, up=False))
                     inputs.extend(self._vk_inputs(vk, up=True))
-                    continue
-                units = ch.encode("utf-16-le")
-                for i in range(0, len(units), 2):
-                    code_unit = units[i] | (units[i + 1] << 8)
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
+                else:
+                    units = ch.encode("utf-16-le")
+                    for i in range(0, len(units), 2):
+                        code_unit = units[i] | (units[i + 1] << 8)
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                self._dispatch(inputs)
+                time.sleep(TYPE_GAP_MS / 1000.0)
             return
         raise ValueError(f"unknown event kind {e.kind}")
