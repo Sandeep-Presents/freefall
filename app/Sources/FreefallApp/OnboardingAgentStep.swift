@@ -35,9 +35,11 @@ extension OnboardingView {
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
+        let plan = provider == state.provider && BrainLaunch.provider(named: provider).fromConfigFile ? state.configPlan : nil
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      configPlan: plan)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 

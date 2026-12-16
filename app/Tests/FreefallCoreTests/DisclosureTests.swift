@@ -273,4 +273,25 @@ import Testing
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
     }
+
+    @Test func configFilePlannerIsNamedWithItsGateway() throws {
+        let path = "/tmp/config.toml"
+        let plan = BrainLaunch.resolveConfigText(
+            "provider = \"openai-compatible:group/vision\"\n[base_urls]\nopenai-compatible = \"http://127.0.0.1:3425/agent/freefall/v1\"\n",
+            path: path)
+        let recipients = Disclosure.recipients(provider: "config.toml", model: "", liveProvider: nil,
+                                               openAIKey: false, configPlan: plan)
+        #expect(recipients == ["the gateway at http://127.0.0.1:3425/agent/freefall/v1"])
+        // A loopback gateway can forward frames: never say they stay on this Mac.
+        #expect(!recipients.isEmpty)
+        #expect(Disclosure.firstRun(provider: "config.toml", model: "", liveProvider: "gemini-live:x",
+                                    liveOn: false, openAIKey: false, configPlan: plan)
+            .contains("to the gateway at http://127.0.0.1:3425/agent/freefall/v1,"))
+        #expect(Disclosure.notesRecipient(provider: "config.toml", model: "", localBaseURL: nil, configPlan: plan)
+            == "the gateway at http://127.0.0.1:3425/agent/freefall/v1")
+        // Missing/invalid config is not described as local.
+        let missing = BrainLaunch.ConfigPlan.missing(path: path)
+        #expect(Disclosure.recipients(provider: "config.toml", model: "", liveProvider: nil,
+                                      openAIKey: false, configPlan: missing) == ["the planner in config.toml"])
+    }
 }

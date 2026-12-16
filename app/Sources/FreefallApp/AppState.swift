@@ -151,7 +151,12 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
-    @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
+    @Published var provider: String {
+        didSet {
+            defaults.set(provider, forKey: "provider")
+            refreshConfigPlan()
+        }
+    }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
@@ -345,6 +350,14 @@ final class AppState: ObservableObject {
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults: UserDefaults
+    /// Where the config.toml planner choice reads its file.
+    let configURL: URL
+    /// Environment the app-managed brain inherits (for FREEFALL_PROVIDER /
+    /// FREEFALL_<VENDOR>_BASE_URL overrides shown to the user).
+    let configEnvironment: [String: String]
+    /// The resolved planner for the config.toml choice, refreshed before every
+    /// connect/restart; nil for other providers.
+    @Published private(set) var configPlan: BrainLaunch.ConfigPlan?
     let overlay = OverlayController()
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
@@ -368,11 +381,18 @@ final class AppState: ObservableObject {
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
-         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
+         loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
+         configURL: URL = URL(fileURLWithPath: BrainLaunch.userConfigPath),
+         configEnvironment: [String: String] = ProcessInfo.processInfo.environment) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
+        self.configURL = configURL
+        self.configEnvironment = configEnvironment
+        let initialProvider = store.string(forKey: "provider") ?? "OpenAI"
+        self.configPlan = BrainLaunch.provider(named: initialProvider).fromConfigFile
+            ? BrainLaunch.resolveConfigFile(path: configURL.path, environment: configEnvironment) : nil
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -388,7 +408,7 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
+        provider = initialProvider
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
@@ -443,7 +463,21 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    /// Re-read config.toml now (when chosen, before connecting or restarting).
+    func refreshConfigPlan() {
+        guard BrainLaunch.provider(named: provider).fromConfigFile else {
+            if configPlan != nil { configPlan = nil }
+            return
+        }
+        configPlan = BrainLaunch.resolveConfigFile(path: configURL.path, environment: configEnvironment)
+    }
+
+    /// nil for the "config.toml" choice: `serve` runs without --provider and
+    /// the brain reads the planner (and any custom endpoint) from the file.
+    var providerSpec: String? {
+        BrainLaunch.provider(named: provider).fromConfigFile
+            ? nil : BrainLaunch.spec(provider: provider, model: model)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -476,7 +510,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, configPlan: configPlan)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -493,7 +527,7 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL, configPlan: configPlan)
     }
 
     var disclosureText: String {
@@ -594,6 +628,16 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        refreshConfigPlan()
+        if BrainLaunch.provider(named: provider).fromConfigFile, let why = configPlan?.errorMessage {
+            // A missing or broken config.toml must be explained before any
+            // frame can be sent; never silently fall back to another model.
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -667,6 +711,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        refreshConfigPlan()
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
             return

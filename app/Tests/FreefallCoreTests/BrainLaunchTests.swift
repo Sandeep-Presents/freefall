@@ -200,4 +200,91 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    /// "config.toml" in Settings: the app-managed brain starts without
+    /// --provider, so the file decides the planner (#800).
+    @Test func configFileChoiceLeavesTheProviderToTheBrain() throws {
+        #expect(BrainLaunch.provider(named: "config.toml").fromConfigFile)
+        #expect(BrainLaunch.provider(named: "config.toml").keyAccount == nil)
+        #expect(!BrainLaunch.keyAccounts.contains("CONFIG_API_KEY"))
+        let cmd = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: "/src/freefall/app/build/Freefall.app",
+                                          uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: nil,
+                                          exists: { $0 == "/x/py" })
+        #expect(cmd.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "8765"])
+        #expect(!cmd.arguments.contains("--provider"))
+    }
+
+    @Test func resolveConfigFileResolvesPlannerAndGatewayAndReloadsChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-config-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.toml").path
+        let example = """
+        provider = "openai-compatible:group/vision"
+
+        [base_urls]
+        openai-compatible = "http://127.0.0.1:3425/agent/freefall/v1"
+        """
+        try example.write(toFile: path, atomically: true, encoding: .utf8)
+        let first = BrainLaunch.resolveConfigFile(path: path, environment: [:])
+        let planner = try #require(first.planner)
+        #expect(planner.providerSpec == "openai-compatible:group/vision")
+        #expect(planner.vendor == "openai-compatible" && planner.model == "group/vision")
+        #expect(planner.baseURL == "http://127.0.0.1:3425/agent/freefall/v1")
+        #expect(planner.isLoopbackGateway && planner.configuredBaseURL)
+        #expect(planner.recipient == "the gateway at http://127.0.0.1:3425/agent/freefall/v1")
+        #expect(first.errorMessage == nil)
+
+        // Editing the file is picked up on the next resolution (brain restart).
+        let changed = """
+        provider = "openrouter:anthropic/claude-haiku-5.5"
+
+        [base_urls]
+        openrouter = "https://gateway.example.test/v1"
+        """
+        try changed.write(toFile: path, atomically: true, encoding: .utf8)
+        let second = try #require(BrainLaunch.resolveConfigFile(path: path, environment: [:]).planner)
+        #expect(second.providerSpec == "openrouter:anthropic/claude-haiku-5.5")
+        #expect(second.baseURL == "https://gateway.example.test/v1")
+        #expect(second.recipient == "OpenRouter (Anthropic model) via the gateway at https://gateway.example.test/v1")
+        #expect(second.recipient != planner.recipient)
+    }
+
+    @Test func missingOrInvalidConfigIsExplainedBeforeAnyConnection() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-config-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missingPath = dir.appendingPathComponent("none.toml").path
+        let missing = BrainLaunch.resolveConfigFile(path: missingPath, environment: [:])
+        #expect(missing == .missing(path: missingPath))
+        #expect(missing.errorMessage?.contains(missingPath) == true)
+        #expect(missing.errorMessage?.contains("Create it") == true)
+
+        let path = dir.appendingPathComponent("config.toml").path
+        try "provider = \"openai-compatible:x\"\n[base_urls]\nopenai-compatible = \"".write(toFile: path, atomically: true, encoding: .utf8)
+        let broken = BrainLaunch.resolveConfigFile(path: path, environment: [:])
+        guard case .invalid(_, let reason) = broken else {
+            Issue.record("expected invalid, got \(broken)")
+            return
+        }
+        #expect(reason.contains("unterminated") || reason.contains("line"))
+        #expect(broken.errorMessage?.contains("invalid") == true)
+
+        // Cleartext HTTP to a non-loopback gateway is refused like the brain does.
+        try "provider = \"openai-compatible:x\"\n[base_urls]\nopenai-compatible = \"http://gateway.example.test/v1\"\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        let cleartext = BrainLaunch.resolveConfigFile(path: path, environment: [:])
+        guard case .invalid(_, let why) = cleartext else {
+            Issue.record("expected cleartext URL to be rejected")
+            return
+        }
+        #expect(why.contains("cleartext"))
+        // Environment overrides match the brain's lookup order.
+        let env = BrainLaunch.resolveConfigText(
+            "provider = \"fake:demo\"\n", path: path,
+            environment: ["FREEFALL_PROVIDER": "openai:gpt-6-luna", "FREEFALL_OPENAI_BASE_URL": "https://proxy.example.test/v1"])
+        #expect(env.planner?.providerSpec == "openai:gpt-6-luna")
+        #expect(env.planner?.baseURL == "https://proxy.example.test/v1")
+        #expect(env.planner?.recipient == "OpenAI via the gateway at https://proxy.example.test/v1")
+    }
 }

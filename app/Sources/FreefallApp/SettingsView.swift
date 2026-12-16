@@ -179,11 +179,44 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if BrainLaunch.provider(named: state.provider).fromConfigFile {
+                        if let planner = state.configPlan?.planner {
+                            Text(planner.providerSpec).font(T.mono).foregroundStyle(P.ink2)
+                                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        } else {
+                            Text(state.configPlan?.errorMessage == nil ? "Reading…" : "Not configured")
+                                .font(T.mono).foregroundStyle(P.ink2)
+                        }
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
+            if BrainLaunch.provider(named: state.provider).fromConfigFile {
+                configPlannerNote
+            }
             ChatGPTPlanRow(state: state)
+        }
+    }
+
+    @ViewBuilder var configPlannerNote: some View {
+        switch state.configPlan {
+        case .ready(let planner):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Gateway: \(planner.endpointLabel)").font(T.mono).foregroundStyle(P.ink2).textSelection(.enabled)
+                Text("Read from \(planner.path) before each brain start. Edit the file and restart the brain to pick up a new model or gateway; no planner key is read from the app.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                Button("Reload") { state.brainSettingsChanged() }
+            }
+        case .missing(let path):
+            Text("No planner config at \(path). Create it with a provider and [base_urls], or pick a model above.")
+                .font(T.callout).foregroundStyle(.red).textSelection(.enabled)
+        case .invalid(let path, let reason):
+            Text("\(path) is invalid: \(reason). Fix the file and restart, or pick a model above.")
+                .font(T.callout).foregroundStyle(.red).textSelection(.enabled)
+        case .none:
+            Text("Reading ~/.config/freefall/config.toml…").font(T.callout).foregroundStyle(P.ink2)
         }
     }
 
@@ -234,6 +267,7 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
+        .onAppear { state.refreshConfigPlan() }
     }
 
     var safety: some View { Form { safetySection } }
