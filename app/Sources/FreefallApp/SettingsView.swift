@@ -375,6 +375,18 @@ struct SettingsView: View {
                 Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            if state.providerSpec == LiveProviders.doubao {
+                Section(header: FormHeader("Live with Doubao")) {
+                    Toggle("Use Doubao Seed for Live", isOn: Binding(get: { state.doubaoLive }, set: { on in
+                        state.doubaoLive = on
+                        state.brainSettingsChanged()
+                    }))
+                    .disabled(state.live || state.wantsLive || state.listening || state.current != nil
+                               || state.voiceKeptLocal || state.voiceStaysLocal || state.status == .connecting)
+                    Text("Turn on Live in the popover to start. After a pause, Freefall sends a voice clip to Volcengine Ark. For a request, it sends the current screen to the same model. Speak again to interrupt. For spoken replies, choose On this Mac.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {

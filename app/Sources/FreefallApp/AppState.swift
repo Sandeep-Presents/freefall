@@ -140,6 +140,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue { endDoubaoLive() }
             if mode != oldValue, let active = session {
                 active.close()
                 session = nil
@@ -151,8 +152,14 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
-    @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
-    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var provider: String {
+        willSet { if provider != newValue { endDoubaoLive(next: BrainLaunch.spec(provider: newValue, model: model)) } }
+        didSet { defaults.set(provider, forKey: "provider") }
+    }
+    @Published var model: String {
+        willSet { if model != newValue { endDoubaoLive(next: BrainLaunch.spec(provider: provider, model: newValue)) } }
+        didSet { defaults.set(model, forKey: "model") }
+    }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -327,6 +334,11 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Keep the previous realtime choice when leaving the Doubao planner.
+    @Published var doubaoLive: Bool { didSet { defaults.set(doubaoLive, forKey: "doubaoLive") } }
+    var usesDoubaoLive: Bool { doubaoLive && providerSpec == LiveProviders.doubao }
+    var selectedLiveProvider: String { usesDoubaoLive ? LiveProviders.doubao : LiveProviders.forApp(liveProvider) }
+    private var liveRecording = UUID()
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -407,6 +419,7 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        doubaoLive = d.bool(forKey: "doubaoLive")
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -474,7 +487,7 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? selectedLiveProvider : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal)
     }
@@ -524,7 +537,9 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
-        guard changed, session != nil else { return }
+        guard changed else { return }
+        endDoubaoLive()
+        guard session != nil else { return }
         connect()
     }
 
@@ -561,7 +576,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: selectedLiveProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -781,7 +796,7 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                s.startLive(provider: self.selectedLiveProvider)
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -800,7 +815,11 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            if l.on && l.provider == LiveProviders.doubao {
+                self.liveDetail = "Doubao · speak, then pause"
+            } else {
+                self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            }
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in
@@ -903,7 +922,14 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
-    /// Live on: the mic streams continuously to the live model, which watches
+    private func endDoubaoLive(next: String? = nil) {
+        // Never switch an open mic into or out of the clip route on a settings change.
+        guard usesDoubaoLive || (doubaoLive && next == LiveProviders.doubao) else { return }
+        wantsLive = false
+        if live { endLive(notify: true) }
+    }
+
+    /// Live on: the mic streams continuously to the brain, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
@@ -925,10 +951,17 @@ final class AppState: ObservableObject {
         }
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        let recording = UUID()
+        liveRecording = recording
+        let doubao = usesDoubaoLive
         mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            DispatchQueue.main.async {
+                guard let self, self.live, self.liveRecording == recording else { return }
+                // Until the brain accepts Doubao Live, audio goes into the push-to-talk buffer.
+                guard !doubao || self.session?.live?.provider == LiveProviders.doubao else { return }
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+            }
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
@@ -937,13 +970,14 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: selectedLiveProvider) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        liveRecording = UUID()
         liveDetail = nil
         mic.stop()
         if notify { session?.stopLive() }
