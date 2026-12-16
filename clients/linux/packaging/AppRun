@@ -30,9 +30,22 @@ esac
 if listening; then
   exec "$CLIENT" "$@"
 fi
+BRAIN=
+CLIENT_PID=
+cleanup() {
+  trap '' INT TERM
+  for pid in "$CLIENT_PID" "$BRAIN"; do
+    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+  done
+  for pid in "$CLIENT_PID" "$BRAIN"; do
+    [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+  done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ( brain ) &
 BRAIN=$!
-trap 'kill "$BRAIN" 2>/dev/null || true' EXIT INT TERM
 i=0
 until listening; do
   i=$((i + 1))
@@ -42,4 +55,13 @@ until listening; do
   fi
   sleep 0.1
 done
-"$CLIENT" "$@"
+# Wait in the shell so it can run a signal trap without waiting for a foreground client.
+# Save stdin before the shell gives the asynchronous command /dev/null.
+{
+  "$CLIENT" "$@" <&3 3<&- &
+  CLIENT_PID=$!
+} 3<&0
+status=0
+wait "$CLIENT_PID" || status=$?
+CLIENT_PID=
+exit "$status"
