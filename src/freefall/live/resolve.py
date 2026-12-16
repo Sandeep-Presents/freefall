@@ -132,10 +132,12 @@ def describe(c: dict) -> str:
 
 
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
+        return 0.0
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
+        cw = set(words(candidate_text(c)))
         hit = sum(
             1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
         )
@@ -147,8 +149,6 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
-        s = 0.0
     return min(s, 1.0)
 
 
@@ -161,6 +161,24 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    if not content and not roles:
+        return None  # No candidate can score above zero. Other tiers may still understand the target.
+    if ordinal is None:
+        selected = None
+        best_score, best_y = 0.0, 0
+        for c in candidates:
+            y = c.get("y", 0)
+            # Scores cap at 1. Only a higher control could still win a tie.
+            # At the same height, keep the first one in the client's order.
+            if best_score == 1.0 and isinstance(y, (int, float)) and y >= best_y:
+                continue
+            s = score_candidate(content, roles, c)
+            if s > best_score or (s == best_score and s > 0 and y < best_y):
+                selected, best_score, best_y = c, s, y
+        if selected is None or best_score < threshold:
+            return None
+        return selected, best_score
+
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
@@ -168,9 +186,6 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
-    if ordinal is None:
-        s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
-        return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
     # in reading order.
@@ -329,6 +344,11 @@ class Resolver:
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
+        # Only a genuinely blank description can skip all tiers. A symbol
+        # or a name outside the tokenizer's vocabulary can still be visible.
+        if not target.strip():
+            self.stats["miss"] += 1
+            return None
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
