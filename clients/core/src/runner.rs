@@ -219,6 +219,9 @@ pub fn run_with_output(
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
     }
+    for hint in c.refusal_hints() {
+        output(hint);
+    }
     outcome
 }
 
