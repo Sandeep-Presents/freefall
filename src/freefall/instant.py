@@ -8,9 +8,11 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Korean, exact phrases after spacing and polite endings are normalized:
+     스크롤 아래로, 뒤로, 앞으로, 새로고침, 새 탭, 탭 닫기, 실행 취소, 복사, 붙여넣기)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
-                                  all but undo only in a known browser (is_browser)
+                                  all but undo (and copy, paste) only in a known browser (is_browser)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -96,7 +98,7 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -147,7 +149,9 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    if name == "close_tab":
+        return ("cmd", "w") if mac else ("control", "w")
+    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z", "copy": "c", "paste": "v"}[name]
     return ("cmd" if mac else "control", key)
 
 
@@ -156,6 +160,359 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+
+# Korean phrases, by exact phrasing only, like the Spanish shortcuts: the
+# whole request must be one phrase once spacing, final punctuation and the
+# common polite endings (해줘, 주세요, ...) are normalized away. Unlike English
+# there are no spaces between words to check a task word against, so every
+# phrase is listed here and nothing is built from a stem at match time. Each
+# maps to an intent that already exists; quoted text never matches.
+_KO_HANGUL = re.compile(r"[\uac00-\ud7a3]")
+_KO_ENDS = " .!?。！？~…,，"
+_KO_TAILS = sorted(
+    {
+        "해주시겠어요",
+        "해주시겠습니까",
+        "해주십시오",
+        "해주세요",
+        "해주실래요",
+        "해줄래요",
+        "주시겠어요",
+        "주시겠습니까",
+        "주십시오",
+        "주세요",
+        "주실래요",
+        "해주실수있어요",
+        "해주실수있어",
+        "해줘요",
+        "해줘",
+        "해요",
+        "하세요",
+        "하십시오",
+        "해라",
+        "해",
+        "줘요",
+        "줘",
+        "주라",
+        "줄래요",
+        "줄래",
+        "세요",
+        "으세요",
+        "으십시오",
+        "십시오",
+        "부탁드립니다",
+        "부탁드려요",
+        "부탁드려",
+        "부탁해요",
+        "부탁해",
+    },
+    key=len,
+    reverse=True,
+)
+_KO_TAIL = re.compile("(?:" + "|".join(map(re.escape, _KO_TAILS)) + ")$")
+# The command's noun with its object particle (스크롤을 -> 스크롤).
+_KO_PARTICLES = ("스크롤을", "페이지를", "탭을", "화면을", "창을")
+_KO_COMMANDS: dict[str, tuple[str, ...]] = {
+    "scroll_down": (
+        "스크롤 아래",
+        "스크롤 아래로",
+        "스크롤 아래로 내려",
+        "스크롤 아래로 내리",
+        "스크롤 내려",
+        "스크롤 내리",
+        "스크롤 다운",
+        "아래로 스크롤",
+        "아래로 내려",
+        "아래로 내리",
+        "더 내려",
+        "더 내리",
+    ),
+    "scroll_up": (
+        "스크롤 위",
+        "스크롤 위로",
+        "스크롤 위로 올려",
+        "스크롤 위로 올리",
+        "스크롤 올려",
+        "스크롤 올리",
+        "스크롤 업",
+        "위로 스크롤",
+        "위로 올려",
+        "위로 올리",
+        "더 올려",
+        "더 올리",
+    ),
+    "scroll_down_some": (
+        "스크롤 조금 내려",
+        "스크롤 조금만 내려",
+        "스크롤 살짝 내려",
+        "스크롤 살짝만 내려",
+        "스크롤 아래로 조금 내려",
+        "스크롤 아래로 조금만 내려",
+        "스크롤 아래로 살짝 내려",
+        "아래로 조금 내려",
+        "아래로 조금만 내려",
+        "아래로 살짝 내려",
+        "조금 더 내려",
+        "조금만 더 내려",
+        "좀 더 내려",
+        "좀만 더 내려",
+        "살짝 더 내려",
+    ),
+    "scroll_up_some": (
+        "스크롤 조금 올려",
+        "스크롤 조금만 올려",
+        "스크롤 살짝 올려",
+        "스크롤 살짝만 올려",
+        "스크롤 위로 조금 올려",
+        "스크롤 위로 조금만 올려",
+        "스크롤 위로 살짝 올려",
+        "위로 조금 올려",
+        "위로 조금만 올려",
+        "위로 살짝 올려",
+        "조금 더 올려",
+        "조금만 더 올려",
+        "좀 더 올려",
+        "좀만 더 올려",
+        "살짝 더 올려",
+    ),
+    "scroll_down_lot": (
+        "스크롤 많이 내려",
+        "스크롤 많이 아래로",
+        "스크롤 아래로 많이 내려",
+        "아래로 많이 내려",
+        "많이 내려",
+    ),
+    "scroll_up_lot": (
+        "스크롤 많이 올려",
+        "스크롤 많이 위로",
+        "스크롤 위로 많이 올려",
+        "위로 많이 올려",
+        "많이 올려",
+    ),
+    "scroll_top": (
+        "맨 위로",
+        "맨 위",
+        "페이지 맨 위로",
+        "페이지 맨 위",
+        "스크롤 맨 위로",
+        "스크롤 맨 위",
+        "스크롤 맨 위로 올려",
+        "스크롤 맨 위로 올리",
+        "맨 위로 스크롤",
+        "맨 위로 올려",
+        "맨 위로 올리",
+        "맨 위로 가",
+        "제일 위로",
+        "제일 위",
+    ),
+    "scroll_bottom": (
+        "맨 아래로",
+        "맨 아래",
+        "페이지 맨 아래로",
+        "페이지 맨 아래",
+        "페이지 맨 아래로 내려",
+        "스크롤 맨 아래로",
+        "스크롤 맨 아래",
+        "스크롤 맨 아래로 내려",
+        "스크롤 맨 아래로 내리",
+        "맨 아래로 스크롤",
+        "맨 아래로 내려",
+        "맨 아래로 내리",
+        "맨 아래로 가",
+        "제일 아래로",
+        "제일 아래",
+    ),
+    "page_down": (
+        "페이지 아래로",
+        "페이지 아래",
+        "페이지 아래로 내려",
+        "페이지 내려",
+        "페이지 내리",
+        "페이지 다운",
+        "한 페이지 아래로",
+        "한 페이지 아래로 내려",
+        "한 페이지 아래로 내리",
+        "한 페이지 내려",
+        "한 페이지 내리",
+        "한 페이지 다운",
+        "한 페이지 더 내려",
+        "한 페이지 더 내리",
+        "스크롤 한 페이지 내려",
+        "스크롤 한 페이지 아래로",
+        "스크롤 한 페이지 아래로 내려",
+    ),
+    "page_up": (
+        "페이지 위로",
+        "페이지 위",
+        "페이지 위로 올려",
+        "페이지 올려",
+        "페이지 올리",
+        "페이지 업",
+        "한 페이지 위로",
+        "한 페이지 위로 올려",
+        "한 페이지 위로 올리",
+        "한 페이지 올려",
+        "한 페이지 올리",
+        "한 페이지 업",
+        "스크롤 한 페이지 올려",
+        "스크롤 한 페이지 위로",
+        "스크롤 한 페이지 위로 올려",
+    ),
+    "half_page_down": ("반 페이지 아래로", "반 페이지 내려", "반 페이지 내리", "반 페이지 다운"),
+    "half_page_up": ("반 페이지 위로", "반 페이지 올려", "반 페이지 올리", "반 페이지 업"),
+    "another_page": ("한 페이지 더", "한 화면 더"),
+    "find": (
+        "찾기",
+        "페이지에서 찾기",
+        "페이지 내 찾기",
+        "페이지 안에서 찾기",
+        "페이지에서 검색",
+        "페이지 내 검색",
+        "현재 페이지에서 찾기",
+        "현재 페이지 찾기",
+        "현재 페이지 검색",
+        "이 페이지에서 찾기",
+        "이 페이지 찾기",
+        "화면에서 찾기",
+        "찾기 열기",
+        "찾기 창 열기",
+        "페이지 찾기",
+    ),
+    "back": (
+        "뒤로",
+        "뒤로 가기",
+        "뒤로 가",
+        "뒤로 돌아가",
+        "뒤로 돌아가기",
+        "뒤로 이동",
+        "이전 페이지",
+        "이전 페이지로",
+        "이전 페이지로 가",
+        "이전 페이지로 이동",
+        "이전 페이지로 돌아가",
+        "이전 페이지로 돌아가기",
+    ),
+    "forward": ("앞으로", "앞으로 가기", "앞으로 가", "앞으로 이동"),
+    "reload": (
+        "새로고침",
+        "새로고쳐",
+        "새로고치",
+        "리로드",
+        "리프레시",
+        "페이지 새로고침",
+        "현재 페이지 새로고침",
+        "이 페이지 새로고침",
+        "페이지 리로드",
+        "페이지 리프레시",
+    ),
+    "new_tab": (
+        "새 탭",
+        "새 탭 열기",
+        "새 탭 열어",
+        "새로운 탭",
+        "새로운 탭 열기",
+        "새로운 탭 열어",
+    ),
+    "close_tab": (
+        "탭 닫기",
+        "탭 닫아",
+        "탭 닫",
+        "현재 탭 닫기",
+        "현재 탭 닫아",
+        "이 탭 닫기",
+        "이 탭 닫아",
+        "활성 탭 닫기",
+        "지금 탭 닫기",
+    ),
+    "undo": ("실행 취소", "실행취소", "되돌리기", "되돌려", "되돌리"),
+    "copy": ("복사", "복사하기"),
+    "paste": ("붙여넣기", "붙여넣어", "붙여넣"),
+    "next_tab": ("다음 탭", "다음 탭으로", "다음 탭으로 가", "다음 탭으로 이동", "다음 탭 가", "다음 탭으로 가기"),
+    "prev_tab": (
+        "이전 탭",
+        "이전 탭으로",
+        "이전 탭으로 가",
+        "이전 탭으로 이동",
+        "이전 탭 가",
+        "이전 탭으로 가기",
+        "앞 탭",
+        "앞 탭으로",
+    ),
+    "zoom_in": ("확대", "확대하기", "화면 확대", "페이지 확대", "줌 인", "크게 보기", "크기 확대"),
+    "zoom_out": ("축소", "축소하기", "화면 축소", "페이지 축소", "줌 아웃", "작게 보기", "크기 축소"),
+    "click": (
+        "클릭",
+        "클릭하기",
+        "눌러",
+        "여기 클릭",
+        "여기를 클릭",
+        "이거 클릭",
+        "이것 클릭",
+        "이걸 클릭",
+        "저기 클릭",
+        "그거 클릭",
+        "그것 클릭",
+        "여기 눌러",
+        "이거 눌러",
+    ),
+    "double_click": ("더블클릭", "더블 클릭", "두 번 클릭", "두 번 눌러"),
+    "right_click": (
+        "우클릭",
+        "우 클릭",
+        "오른쪽 클릭",
+        "오른쪽 버튼 클릭",
+        "마우스 오른쪽 클릭",
+        "우측 클릭",
+    ),
+    "repeat": (
+        "다시",
+        "다시 하기",
+        "한 번 더",
+        "다시 한 번",
+        "계속",
+        "계속 하기",
+        "계속 스크롤",
+        "이어서",
+        "스크롤 더",
+        "더 스크롤",
+    ),
+    "little_more": (
+        "조금 더",
+        "좀 더",
+        "살짝 더",
+        "약간 더",
+        "조금만 더",
+        "좀만 더",
+        "살짝만 더",
+        "스크롤 조금 더",
+        "스크롤 좀 더",
+    ),
+}
+_KO_PRESS = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab", "undo", "copy", "paste"})
+
+
+def _ko_key(text: str) -> str:
+    """Lookup key for a Korean phrase: no spacing, final punctuation or polite
+    ending. Particles after the command's noun (스크롤을) and the softener 좀
+    are dropped, but 좀 더 (a little more) keeps its 좀."""
+    s = text.strip().rstrip(_KO_ENDS).strip()
+    words = s.split()
+    kept = []
+    for i, word in enumerate(words):
+        if word == "제발":
+            continue
+        if word == "좀" and not (i + 1 < len(words) and words[i + 1] == "더"):
+            continue
+        kept.append(word)
+    key = "".join(kept)
+    for particle in _KO_PARTICLES:
+        key = key.replace(particle, particle[:-1])
+    while (stripped := _KO_TAIL.sub("", key)) != key:
+        key = stripped
+    return key
+
+
+_KO_LOOKUP = {_ko_key(phrase): tag for tag, phrases in _KO_COMMANDS.items() for phrase in phrases}
 
 
 class InstantError(ValueError):
@@ -181,6 +538,73 @@ def _quoted(s: str) -> str | None:
         return s[1:-1]
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
+    return None
+
+
+def _match_korean(
+    text: str,
+    *,
+    platform: str | None,
+    app: str | None,
+    last_scroll: tuple[float, int, int] | None,
+    now: float | None,
+) -> Intent | None:
+    """The intent for a Korean phrase, or None (send it to the model)."""
+    tag = _KO_LOOKUP.get(_ko_key(text))
+    if tag is None:
+        return None
+    if tag in _KO_PRESS:
+        if tag in BROWSER_ONLY and not is_browser(app):
+            return None
+        return Intent("press", keys=_shortcut_keys(tag, platform))
+    if tag == "next_tab":
+        return Intent("press", keys=("control", "tab"))
+    if tag == "prev_tab":
+        return Intent("press", keys=("control", "shift", "tab"))
+    if tag in {"zoom_in", "zoom_out"}:
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        return Intent("press", keys=(shortcut, "=") if tag == "zoom_in" else (shortcut, "-"))
+    if tag == "scroll_down":
+        return Intent("scroll", dy=DEFAULT_NOTCHES * NOTCH_PX)
+    if tag == "scroll_up":
+        return Intent("scroll", dy=-DEFAULT_NOTCHES * NOTCH_PX)
+    if tag == "scroll_down_some":
+        return Intent("scroll", dy=NOTCH_PX)
+    if tag == "scroll_up_some":
+        return Intent("scroll", dy=-NOTCH_PX)
+    if tag == "scroll_down_lot":
+        return Intent("scroll", dy=8 * NOTCH_PX)
+    if tag == "scroll_up_lot":
+        return Intent("scroll", dy=-8 * NOTCH_PX)
+    if tag in {"scroll_top", "scroll_bottom"}:
+        # The largest page scroll the grammar allows (MAX_PAGES), top or bottom.
+        return Intent("scroll", pages=-float(MAX_PAGES) if tag == "scroll_top" else float(MAX_PAGES))
+    if tag == "page_down":
+        return Intent("scroll", pages=1.0)
+    if tag == "page_up":
+        return Intent("scroll", pages=-1.0)
+    if tag == "half_page_down":
+        return Intent("scroll", pages=0.5)
+    if tag == "half_page_up":
+        return Intent("scroll", pages=-0.5)
+    if tag == "another_page":
+        if last_scroll is not None and now is not None:
+            t, dx, dy = last_scroll
+            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+                return Intent("repeat", dx=dx, dy=dy)
+        return Intent("scroll", pages=1.0)
+    if tag in {"repeat", "little_more"}:
+        if last_scroll is not None and now is not None:
+            t, dx, dy = last_scroll
+            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+                return Intent("repeat", dx=dx, dy=dy, scale=0.5 if tag == "little_more" else 1.0)
+        return None
+    if tag == "click":
+        return Intent("click")
+    if tag == "double_click":
+        return Intent("click", count=2)
+    if tag == "right_click":
+        return Intent("click", button="right")
     return None
 
 
@@ -323,6 +747,11 @@ def match(
         if keys is None:
             return None
         return Intent("press", keys=tuple(keys))
+
+    # Korean phrases: exact match after spacing and polite endings are
+    # normalized, with the same browser-only rule and the same quotes rule.
+    if _KO_HANGUL.search(s) and not any(q in s for q in "\"'“”‘«»"):
+        return _match_korean(s, platform=platform, app=app, last_scroll=last_scroll, now=now)
 
     m = _CLICK.match(low)
     if m:
