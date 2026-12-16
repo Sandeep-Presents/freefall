@@ -40,13 +40,13 @@ The brain and the macOS client will later move to `brain/` and
 | Windows client | `make build-clients` | `make test-windows`; `make check-windows` type-checks the real backends from any OS |
 | Linux client | `make build-clients`, `make appimage-linux` (Linux) | `make test-linux`, `make check-linux` (type-check for Linux from any OS), `make e2e-linux` (Linux: Xvfb, at-spi2-core, GTK) |
 | All Rust clients | | `make test-clients` (adds end-to-end runs against the real brain with the fake model) |
-| Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
-| Everything | | `make test-all` |
+| Protocol | | `make test-protocol` (Python and Rust on every host, plus the Swift protocol suite on macOS) |
+| Everything supported by the host | | `make test-all` |
 
-Every client test runs on any OS. The OS seams (capture, accessibility,
-input, process identity) have fakes that never
-capture the real screen or touch the real pointer or keyboard. The Linux
-backends themselves are described in `clients/README.md`.
+The Rust client tests run on any OS. The OS seams (capture, accessibility,
+input, process identity) have fakes that never capture the real screen or
+touch the real pointer or keyboard. The Swift suite runs on macOS. The Linux
+backends are described in `clients/README.md`.
 
 Try a client against a local brain with the fakes:
 

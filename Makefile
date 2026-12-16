@@ -73,6 +73,7 @@ clean:
 # These targets never write the installed app's brain path: `make venv` builds
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
+HOST_OS := $(shell uname -s)
 
 .PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
 
@@ -92,14 +93,16 @@ venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
 	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
 
-test-all: test-brain test-macos test-clients
+test-all: test-brain $(if $(filter Darwin,$(HOST_OS)),test-macos) test-clients
 
 test-brain: venv
 	$(PY) -m pytest -p no:cacheprovider
 
 test-protocol: venv
 	$(PY) -m pytest -p no:cacheprovider tests/test_protocol_spec.py
+ifeq ($(HOST_OS),Darwin)
 	app/scripts/test.sh --filter ProtocolSpecTests
+endif
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-client-core --test spec
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-protocol --test spec
 
