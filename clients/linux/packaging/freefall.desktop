@@ -2,7 +2,7 @@
 Type=Application
 Name=Freefall
 Comment=Open-source computer-use agent: full screen by default, Private mode for one app
-Exec=freefall
+Exec=freefall prompt
 Icon=freefall
-Terminal=true
+Terminal=false
 Categories=Utility;
