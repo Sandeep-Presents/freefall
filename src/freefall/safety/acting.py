@@ -10,13 +10,17 @@ back, however the command was typed (in pieces, from shell history, through
 an alias).
 
 The lock is flock on macOS and Linux and msvcrt.locking on Windows. Both
-belong to the open file, so a run that crashes or is killed lets go at once,
-and two sessions in one brain exclude each other like two processes do.
+belong to the open file, so a run that crashes or is killed lets go of it,
+and two sessions in one brain exclude each other like two processes do. flock
+lets go at once; Windows lets go of a dead process's locks a moment after
+the process ends, so on Windows `acting` waits briefly before it calls the
+lock held (RELEASE_WAIT_S).
 """
 
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -56,6 +60,15 @@ class LockUnavailable(AgentActing):
         )
 
 
+# Windows unlocks a dead process's byte-range locks "depending upon available
+# system resources" (LockFileEx), not when the process ends: 0-2 ms after the
+# process was waited for, here. A run that starts right after the last one
+# was killed would see the lock still held; it retries this long first. flock
+# is released with the process, so macOS and Linux refuse at once.
+RELEASE_WAIT_S = 0.25 if fcntl is None and msvcrt is not None else 0.0
+_RETRY_S = 0.005
+
+
 def lock_path() -> Path:
     """Fixed per user: a run cannot pick another lock with --data-dir."""
     return Path.home() / ".freefall" / FILE_NAME
@@ -78,6 +91,17 @@ def _try_lock(fd: int) -> bool:
     return True  # no lock call on this system
 
 
+def _lock_or_wait(fd: int) -> bool:
+    """Take the lock, retrying for RELEASE_WAIT_S while a holder that just
+    died may still own it."""
+    deadline = time.monotonic() + RELEASE_WAIT_S
+    while not _try_lock(fd):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_RETRY_S)
+    return True
+
+
 @contextmanager
 def acting() -> Iterator[None]:
     """Hold the acting lock for the block; AgentActing at once if another run
@@ -89,7 +113,7 @@ def acting() -> Iterator[None]:
     except OSError as exc:
         raise LockUnavailable(exc) from None
     try:
-        if not _try_lock(fd):
+        if not _lock_or_wait(fd):
             raise AgentActing()
         try:
             yield
