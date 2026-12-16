@@ -19,6 +19,8 @@ def read_wav(path: str | Path) -> tuple[bytes, int]:
         if w.getsampwidth() != 2:
             raise ValueError("only 16-bit PCM WAV is supported")
         rate = w.getframerate()
+        if rate <= 0:
+            raise ValueError("WAV sample rate must be positive")
         ch = w.getnchannels()
         frames = w.getnframes()
         data = w.readframes(frames)
