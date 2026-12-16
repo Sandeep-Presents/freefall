@@ -92,16 +92,16 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## Windows CI coverage
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+The [CI workflow](../../.github/workflows/ci.yml) runs the Rust client tests
+on a Windows runner. The desktop end-to-end tests use a fixture app to check
+capture, UI Automation, keyboard hooks and held-key cleanup. The separate
+`msi` job builds, installs, checks and removes the installer from that commit.
+
+These checks exercise the Windows preview on the runner. Try the release on
+your own setup and report differences, especially for particular apps,
+Windows versions and display configurations.
 
 ## Packaging
 
