@@ -42,8 +42,8 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, unreadable_reply
-from ..redact import error_text
+from ..providers.base import Message, Provider, estimate_tokens, unreadable_reply
+from ..redact import error_text, redact
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -51,10 +51,12 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import COMPACTION_PROMPT, build_compaction_prompt, build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+DEFAULT_CONTEXT_WINDOW = 128_000  # tokens, when neither config nor provider metadata declares one
+SUMMARY_MAX_CHARS = 1600  # bounded compacted block; tasks and notes stay in the normal context too
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
@@ -164,6 +166,13 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Context compaction: at compaction_threshold of context_window, older
+    # turns are replaced by a summary while the newest turns stay intact.
+    # context_window None uses provider.context_window or the built-in default;
+    # threshold 0 turns compaction off.
+    context_window: int | None = None
+    compaction_threshold: float = 0.7
+    compaction_keep_turns: int = 2
     # The longest a run waits while the client holds screen frames (it
     # cannot hide a password field, or Accessibility is off) before it stops
     # and names the cause.
@@ -455,6 +464,12 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        # Context compaction: redacted per-turn history, the current summary,
+        # and the previous provider-reported prompt size.
+        self.compacted_summary: str | None = None
+        self._turn_history: list[tuple[int, str, int]] = []  # (turn, redacted entry, confirmed count)
+        self._last_error: str | None = None
+        self._last_input_tokens: int | None = None
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1571,6 +1586,73 @@ class Brain:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
 
+    # -------------------------------------------------------------- compaction
+    def _context_window(self) -> int | None:
+        """The model window in tokens: explicit config, provider metadata, or the safe default."""
+        if isinstance(self.cfg.context_window, int) and not isinstance(self.cfg.context_window, bool):
+            if self.cfg.context_window > 0:
+                return self.cfg.context_window
+        provider_window = getattr(self.provider, "context_window", None)
+        if isinstance(provider_window, int) and not isinstance(provider_window, bool) and provider_window > 0:
+            return provider_window
+        return DEFAULT_CONTEXT_WINDOW
+
+    async def _compact_history(self, turn: int) -> tuple[int, int] | None:
+        """Summarize older turns into one redacted block, keeping the newest turns.
+
+        Uses the same provider that is already handling this run, without
+        images. If that call fails, a small deterministic fallback keeps the
+        goal, recent progress and last error so the next prompt still shrinks.
+        """
+        keep = max(1, self.cfg.compaction_keep_turns)
+        if len(self._turn_history) <= keep:
+            return None
+        older = self._turn_history[:-keep]
+        kept = self._turn_history[-keep:]
+        older_lines = [entry for _, entry, _ in older]
+        active = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        notes = [redact(n) for n in self.tasks.notes(active.id if active else None)]
+        user_prompt = redact(
+            build_compaction_prompt(
+                task=self.task,
+                older_turns=older_lines,
+                previous_summary=self.compacted_summary,
+                tasks_summary=redact(self.tasks.summary()),
+                notes=notes,
+                last_error=self._last_error,
+            )
+        )
+        chunks: list[str] = []
+        try:
+            async for chunk in self.provider.stream(
+                [Message("system", COMPACTION_PROMPT), Message("user", user_prompt)],
+                images=(),
+                max_tokens=256,
+            ):
+                if self.killswitch.stopped or self.interrupted.is_set():
+                    break
+                chunks.append(chunk)
+        except Exception as exc:
+            self.print(f"compaction summary failed ({type(exc).__name__}); using local fallback")
+            self._log("compaction_error", turn=turn, error=redact(error_text(exc, limit=300)))
+        summary = redact("".join(chunks).strip())
+        if not summary:
+            tail = older_lines[-3:]
+            parts = [
+                f"- Goal: {redact(self.task)}",
+                "- Steps done: " + (" | ".join(tail) if tail else "none recorded"),
+                "- Open sub-tasks: continue the current task",
+                "- Facts learned: see the task list and notes",
+                f"- Last error: {self._last_error or 'none'}",
+            ]
+            summary = "\n".join(parts)
+        self.compacted_summary = summary[:SUMMARY_MAX_CHARS].rstrip()
+        drop_confirmed = sum(count for _, _, count in older)
+        if drop_confirmed > 0:
+            del self.confirmed[: min(drop_confirmed, len(self.confirmed))]
+        self._turn_history = kept
+        return len(older), len(kept)
+
     # ------------------------------------------------------------------- turn
     async def _wait_frames(self) -> str | None:
         """While the client holds screen frames, no turn starts: the newest
@@ -1632,31 +1714,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-        )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        turn_feedback = list(self.feedback)
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -1671,7 +1729,67 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
-        messages = [Message("system", prompt), Message("user", context)]
+        window = self._context_window()
+        threshold = self.cfg.compaction_threshold
+        use_history = (window is not None and threshold > 0) or bool(self.compacted_summary)
+
+        def build_turn() -> tuple[str, str, list[Message]]:
+            parts = dict(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=turn_feedback,
+                tasks_summary=self.tasks.summary(),
+                notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=self.space,
+                elements=table.lines(self.space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+                compacted_summary=self.compacted_summary,
+                turn_history=[entry for _, entry, _ in self._turn_history]
+                if use_history and self._turn_history
+                else None,
+            )
+            context = build_context(**parts)
+            # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+            logged = build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            )
+            return context, logged, [Message("system", prompt), Message("user", context)]
+
+        context, logged, messages = build_turn()
+        estimated_tokens = estimate_tokens(messages, images)
+        effective_tokens = max(estimated_tokens, self._last_input_tokens or 0)
+        if window is not None and threshold > 0 and effective_tokens >= window * threshold:
+            compacted = await self._compact_history(turn)
+            if compacted is not None:
+                context, logged, messages = build_turn()
+                estimated_tokens = estimate_tokens(messages, images)
+                self._last_input_tokens = None
+                compacted_turns, kept_turns = compacted
+                self.print(
+                    f"compacted {compacted_turns} older turns ({effective_tokens} -> {estimated_tokens} est. tokens)"
+                )
+                self._log(
+                    "compaction",
+                    turn=turn,
+                    before_tokens=effective_tokens,
+                    after_tokens=estimated_tokens,
+                    compacted_turns=compacted_turns,
+                    kept_turns=kept_turns,
+                    window=window,
+                    threshold=threshold,
+                    summary=self.compacted_summary,
+                )
+        confirmed_start = len(self.confirmed)
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1684,6 +1802,8 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            prompt_tokens=estimated_tokens,
+            context_window=window,
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
@@ -1826,6 +1946,11 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        reported_in = getattr(pt, "input_tokens", None)
+        if not isinstance(reported_in, int) or isinstance(reported_in, bool) or reported_in <= 0:
+            reported_in = None
+        if reported_in is not None:
+            self._last_input_tokens = reported_in
         self._log(
             "turn_done",
             turn=turn,
@@ -1833,7 +1958,9 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
-            input_tokens=getattr(pt, "input_tokens", None),
+            prompt_tokens=reported_in if reported_in is not None else estimated_tokens,
+            estimated_tokens=estimated_tokens,
+            input_tokens=reported_in,
             output_tokens=getattr(pt, "output_tokens", None),
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
@@ -1843,6 +1970,18 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        turn_confirmed = self.confirmed[confirmed_start:]
+        produced_feedback = [redact(f) for f in self.feedback]
+        if turn_confirmed or produced_feedback:
+            parts = [f"Turn {turn}:"]
+            if turn_confirmed:
+                parts.append("; ".join(redact(c) for c in turn_confirmed))
+            if produced_feedback:
+                parts.append("feedback: " + " | ".join(produced_feedback))
+                for line in produced_feedback:
+                    if re.search(r"\b(error|failed|denied|rejected|refused|timeout|stopped)\b", line, re.I):
+                        self._last_error = line
+            self._turn_history.append((turn, " ".join(parts), len(turn_confirmed)))
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.

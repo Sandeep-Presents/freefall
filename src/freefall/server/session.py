@@ -850,11 +850,12 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        spec = provider or cfg.provider
+        sink = WireSink(self, scripted=planning and scripted(spec))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or get_provider(spec, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -876,6 +877,9 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
+                context_window=cfg.context_window_for(spec),
+                compaction_threshold=cfg.compaction_threshold_for(spec),
+                compaction_keep_turns=cfg.compaction_keep_turns,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,

@@ -69,11 +69,13 @@ class FakeProvider:
         first_token_s: float = 0.0,
         unreliable_seed: int | None = None,
         restart_after: int | None = None,
+        context_window: int | None = None,
     ):
         # unreliable_seed: deliver the reply through `unreliable()` (repeated,
         # reordered and late chunks; with restart_after, started over too).
         self.unreliable_seed = unreliable_seed
         self.restart_after = restart_after
+        self.context_window = context_window
         self.model = model or "scripted"
         self.name = f"fake:{self.model}"
         self.scripts = [script] if isinstance(script, str) else list(script or [DEFAULT_SCRIPT])

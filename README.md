@@ -346,6 +346,8 @@ Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `stru
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
+Long tasks: each turn logs its `prompt_tokens`. Once the prompt reaches `compaction_threshold` (default 0.7) of the model's `context_window`, Freefall replaces the oldest turns with one redacted summary while keeping the newest `compaction_keep_turns` turns (default 2), the current frame, tasks and notes. Set `context_window`, `compaction_threshold` and `compaction_keep_turns` per provider with `[context_windows]` and `[compaction_thresholds]` in `~/.config/freefall/config.toml`.
+
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
 Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
