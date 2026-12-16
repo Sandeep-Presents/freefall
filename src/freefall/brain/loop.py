@@ -28,6 +28,7 @@ from ..commands import (
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    SHOW_VERBS,
     Command,
     LineParser,
     Rejected,
@@ -119,8 +120,7 @@ class BrainConfig:
     # planner prompt names ctrl shortcuts instead of cmd off macOS.
     platform: str | None = None  # None: the brain's own OS (platforms.py)
     # The client draws every shape, the answer card and ink (capability
-    # `draw`). Off: only point and the four v1 ink lines go out; other draw
-    # lines are refused here with feedback.
+    # `draw`). Older clients still get point and the four v1 ink lines.
     draw: bool = True
     # The model sees its own drawings in the screenshots (the client lets
     # the drawing layer into capture). The prompt says which marks are its own.
@@ -515,10 +515,15 @@ class Brain:
     def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
         """Check a draw line once (capability and limits). True: refused here,
         with feedback for the model; the run goes on (a drawing is not an action)."""
-        if cmd.verb not in draw.ALL_DRAW_VERBS:
+        if cmd.verb not in SHOW_VERBS:
             return False
+        if not self.cfg.draw and not self.cfg.app_client and not self.cfg.dry_run:
+            why: str | None = "no screen overlay is available; use say to describe the location instead"
+        elif cmd.verb in draw.ALL_DRAW_VERBS:
+            why = self._draw_refusal(cmd)
+        else:
+            return False  # point is available even on older clients
         timing.extra["draw_checked"] = True
-        why = self._draw_refusal(cmd)
         if why is None:
             return False
         if assessment is not None:

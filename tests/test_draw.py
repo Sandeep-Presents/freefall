@@ -360,6 +360,26 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
+def test_live_cli_has_no_overlay_even_for_v1_lines(monkeypatch, tmp_path):
+    from freefall import cli
+    from freefall.act.quartz import DryRunBackend
+    from test_voice_local import _fake_capture
+
+    _fake_capture(monkeypatch)
+    planner = FakeProvider(script=["box 4 10 80 16\ncircle 40 18 12\npoint 40 18\n", 'say "Look in the top left"\n'])
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *_: planner)
+    monkeypatch.setattr("freefall.act.backend.make_input_backend", lambda live: DryRunBackend())
+    cfg = Config(decider="local", data_dir=str(tmp_path), runs_dir=str(tmp_path / "runs"))
+    args = cli.build_parser().parse_args(["run", "--live", "--no-tap", "--text", "Mark the button"])
+    assert asyncio.run(cli._run_async(args, cfg)) == 0
+
+    context = planner.calls[1]["messages"][1].content
+    assert "box 4 10 80 16 (not drawn" in context
+    assert "circle 40 18 12 (not drawn" in context
+    assert "point 40 18 (not drawn" in context
+    assert DRAW_SECTION not in planner.calls[0]["messages"][0].content
+
+
 def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])

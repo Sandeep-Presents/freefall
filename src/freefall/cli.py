@@ -826,6 +826,7 @@ async def _run_async(args, cfg: Config) -> int:
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,
+            draw=not live,  # The CLI can preview drawing commands but has no overlay.
             show_events=not args.quiet,
         ),
     )
