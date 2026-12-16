@@ -353,7 +353,8 @@ enum AppWindows {
     }
 }
 
-/// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
+/// Menu-bar icon: colored Drop (coral gradient with a white outline, so it
+/// reads on light and dark menu bars), plus a gold badge during tasks or microphone capture.
 enum StatusIcon {
     static func image(running: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
@@ -366,16 +367,33 @@ enum StatusIcon {
             p.appendArc(withCenter: pt(16, 16), radius: 9 * k, startAngle: atan2(7.34 - 16, 18.43 - 16) * 180 / .pi,
                         endAngle: atan2(18.43 - 16, 7.34 - 16) * 180 / .pi, clockwise: false)
             p.close()
+
+            // Brand gradient from Theme.Palette: canopyHi -> canopy -> canopyDeep.
+            let gradient = NSGradient(colors: [
+                NSColor(srgbRed: 1, green: 0.561, blue: 0.380, alpha: 1),
+                NSColor(srgbRed: 1, green: 0.384, blue: 0.200, alpha: 1),
+                NSColor(srgbRed: 0.890, green: 0.290, blue: 0.110, alpha: 1),
+            ])
+            NSGraphicsContext.saveGraphicsState()
+            p.addClip()
+            gradient?.draw(from: pt(3, 3), to: pt(25, 25), options: [])
+            NSGraphicsContext.restoreGraphicsState()
+
             p.lineWidth = 1.4
-            NSColor.black.setStroke()
+            NSColor.white.setStroke()
             p.stroke()
+
             if running {
-                NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
+                let badge = NSBezierPath(ovalIn: NSRect(x: 7.4, y: 7.4, width: 5.2, height: 5.2))
+                NSColor(srgbRed: 1, green: 0.733, blue: 0.180, alpha: 1).setFill()  // hold #FFBB2E
+                badge.fill()
+                NSColor.white.setStroke()
+                badge.lineWidth = 1.1
+                badge.stroke()
             }
             return true
         }
-        img.isTemplate = !running
+        img.isTemplate = false
         return img
     }
 }
