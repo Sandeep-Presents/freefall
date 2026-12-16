@@ -71,11 +71,15 @@ class AnthropicProvider:
                 if text:
                     self.timing.mark_token()
                     yield text
-            elif kind == "message_start":
-                usage = ev.get("message", {}).get("usage", {})
-                self.timing.input_tokens = usage.get("input_tokens")
-            elif kind == "message_delta":
-                self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+            elif kind in {"message_start", "message_delta"}:
+                update = ev.get("message", {}) if kind == "message_start" else ev
+                usage = update.get("usage") or {}
+                # Each reported count is cumulative. A partial usage update
+                # must not clear another count reported by an earlier event.
+                if (input_tokens := usage.get("input_tokens")) is not None:
+                    self.timing.input_tokens = input_tokens
+                if (output_tokens := usage.get("output_tokens")) is not None:
+                    self.timing.output_tokens = output_tokens
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":
