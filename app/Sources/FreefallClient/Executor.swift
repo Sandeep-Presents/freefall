@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Foundation
 import FreefallCore
+import LocalAuthentication
 
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
@@ -138,6 +139,24 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Resolve a --target-app name/bundle id/pid. Replaceable in tests.
+    public var resolveTargetPID: (String) -> pid_t? = { name in
+        if let id = Int32(name) { return NSRunningApplication(processIdentifier: id)?.processIdentifier }
+        return Apps.find(name)?.processIdentifier
+    }
+    /// Saved-login: user presence, protected Keychain lookup, target app
+    /// identity/page URL context and fillable form. Replaceable in tests.
+    public var loginAuthorize: (String) -> LoginAuthorization = { LoginPresence.authorize(reason: $0) }
+    public var loginLookup: (String, LAContext?) -> SavedLogin? = { SavedLogins.load(name: $0, context: $1) }
+    public var loginContext: (pid_t) -> SavedLoginContext? = { SavedLoginContext.current(pid: $0) }
+    public var loginForm: (pid_t) -> LoginFillForm? = { LoginFillForm.live(pid: $0) }
+    /// Called with the filled fields' global frames so frames can redact them.
+    public var loginFilled: ([CGRect]) -> Void = { _ in }
+    /// Esc twice / stop: abort a fill or presence prompt in progress.
+    public var isCancelled: () -> Bool = { false }
+    public var cancelLogin: () -> Void = { LoginPresence.cancel() }
+    /// Private mode: only the capture-bound process may be filled.
+    public var privateMode = false
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
     /// by name, taken once per command.
@@ -263,6 +282,7 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        if case .fillLogin(let name) = cmd { return fillLogin(name) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -807,6 +827,62 @@ public final class Executor {
             observed["opened_app"] = app.localizedName
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    // MARK: - fill login "name"
+
+    /// Fill one saved login after the brain's confirmation, user presence
+    /// (Touch ID or account password) and exact code-signature/page/site
+    /// checks. Only the login name goes into the outcome; values go straight
+    /// from the protected Keychain item to the two fields in the same form.
+    /// Never clicks, focuses or submits.
+    func fillLogin(_ name: String) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        if mode == .guide { return fail(Self.guideRefusal) }
+        if mode == .dryRun {
+            return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["login": name])
+        }
+        if isCancelled() { return fail("login_cancelled") }
+        // Resolve the one app this session may touch; never another frontmost app.
+        let pid: pid_t
+        if privateMode {
+            guard targetApp != nil, let bound = boundTarget() else { return fail("login_scope_mismatch") }
+            pid = bound.pid
+        } else if targetApp != nil {
+            guard let target = targetApp, let resolved = resolveTargetPID(target) else { return fail("no_target_app") }
+            pid = resolved
+        } else {
+            guard let front = frontmostPID() else { return fail("login_scope_mismatch") }
+            pid = front
+        }
+        guard let ctx = loginContext(pid), ctx.pid == pid else { return fail("login_scope_mismatch") }
+        if isCancelled() { return fail("login_cancelled") }
+
+        // User presence every time; the prompt names the target app and site.
+        let reason = SavedLogin.prompt(loginName: name, appName: ctx.appName, host: ctx.host)
+        let auth = loginAuthorize(reason)
+        if isCancelled() { return fail("login_cancelled") }
+        guard auth.allowed else { return fail("login_auth_denied") }
+
+        guard let login = loginLookup(name, auth.context) else { return fail("login_not_found") }
+        if isCancelled() { return fail("login_cancelled") }
+        guard login.matches(identity: ctx.identity, host: ctx.host) else { return fail("login_scope_mismatch") }
+        guard let form = loginForm(pid) else { return fail("login_fields_not_found") }
+        if isCancelled() { return fail("login_cancelled") }
+        guard form.fillUsername(login.username) else { return fail("login_fill_failed") }
+        if isCancelled() {
+            _ = form.fillUsername("")  // undo the partial fill; password was never entered
+            return fail("login_cancelled")
+        }
+        guard form.fillPassword(login.password) else { return fail("login_fill_failed") }
+        if isCancelled() {
+            _ = form.fillUsername("")
+            _ = form.fillPassword("")
+            return fail("login_cancelled")
+        }
+        // Stop here: never press Return or submit.
+        if !form.frames.isEmpty { loginFilled(form.frames) }
+        return ExecOutcome(ok: true, via: "keychain-fill", postedAt: clock.now(), observed: ["login": name])
     }
 
     // MARK: - copy X Y W H

@@ -386,6 +386,8 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+# Credentials are always confirmed, even when confirmations are off.
+ALWAYS_CONFIRM_VERBS = {"fill_login"}
 
 
 # Possessive: \x41 has one reading (bash takes up to 2 hex or 3 octal
@@ -864,6 +866,8 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb in ALWAYS_CONFIRM_VERBS:
+            return Verdict("confirm", "credentials are always confirmed", 1.0, 0.0, "rule")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -1115,7 +1119,8 @@ class SafetyGate:
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+            if cmd.verb not in ALWAYS_CONFIRM_VERBS:
+                return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:

@@ -488,6 +488,39 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return (data, rects.count)
     }
 
+    /// Convert global point rectangles to frame pixel rectangles (clamped).
+    static func redactionRects(for globalRects: [CGRect], mapping m: Mapping) -> [CGRect] {
+        let sx = CGFloat(m.shotW) / CGFloat(max(1, m.display.widthPt))
+        let sy = CGFloat(m.shotH) / CGFloat(max(1, m.display.heightPt))
+        return globalRects.compactMap { r in
+            let x0 = max(0, min(CGFloat(m.shotW), (r.minX - m.display.x) * sx))
+            let y0 = max(0, min(CGFloat(m.shotH), (r.minY - m.display.y) * sy))
+            let x1 = max(0, min(CGFloat(m.shotW), (r.maxX - m.display.x) * sx))
+            let y1 = max(0, min(CGFloat(m.shotH), (r.maxY - m.display.y) * sy))
+            guard x1 - x0 >= 1, y1 - y0 >= 1 else { return nil }
+            return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        }
+    }
+
+    /// Re-encode a frame with black boxes over global rectangles (filled login
+    /// fields), so their values never reach the model in a screenshot.
+    static func redactedJPEG(_ jpeg: Data, globalRects: [CGRect], mapping: Mapping, quality: Double = 0.7) -> Data? {
+        let rects = redactionRects(for: globalRects, mapping: mapping)
+        guard !rects.isEmpty, let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let img = CIImage(cgImage: cg)
+        let ext = img.extent
+        let black = CIImage(color: .black)
+        var out = img
+        for r in rects {
+            // CoreImage is bottom-left origin.
+            let box = CGRect(x: r.minX, y: ext.height - r.maxY, width: r.width, height: r.height)
+            out = black.cropped(to: box).composited(over: out).cropped(to: ext)
+        }
+        guard let cgOut = CIContext(options: [:]).createCGImage(out, from: ext) else { return nil }
+        return Self.jpeg(cgOut, quality: quality)
+    }
+
     /// Black out `fields` (Quartz global points) in a frame showing `area`,
     /// rounded outward with a 2 px margin; fields off this frame are ignored.
     static func redacted(_ img: CIImage, fields: [CGRect], width: Int, height: Int, area: DisplayGeometry) -> CIImage {

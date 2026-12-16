@@ -1148,6 +1148,7 @@ extension Step {
         case .typeElement(_, let t): return "Typed \"\(t)\""
         case .focusElement: return "Focused"
         case .open(let name): return "Opened \(name)"
+        case .fillLogin(let name): return "Filled login \"\(name)\""
         case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
         case .draw(let d): return DrawWords.done(d)
         case .clearInk: return "Cleared the drawings"

@@ -175,13 +175,15 @@ public struct AXNode: CustomStringConvertible {
         if !title.isEmpty { d["title"] = title }
         if !identifier.isEmpty { d["id"] = identifier }
         if !label.isEmpty { d["label"] = label }
-        if !isSecure, let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
+        // Text-field values (typed text, saved-login usernames) never reach the brain/model.
+        if !isSecure, !AXNode.textRoles.contains(role), let v = value, !v.isEmpty { d["value"] = String(v.prefix(200)) }
         return d
     }
 
     public var description: String {
         let name = [title, label, identifier].first(where: { !$0.isEmpty }) ?? ""
-        return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(value.map { " value='\($0.prefix(60))'" } ?? "")"
+        let shown = isSecure || AXNode.textRoles.contains(role) ? nil : value
+        return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(shown.map { " value='\($0.prefix(60))'" } ?? "")"
     }
 }
 

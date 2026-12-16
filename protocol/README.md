@@ -58,6 +58,17 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
+- `fill login "name"` carries only the saved-login name on the wire. The brain
+  always confirms it, even with confirmations off; the Mac confirmation pill names
+  the local target app and real page host. Each fill requires user presence (Touch
+  ID or account password, via a user-presence-protected Keychain item), matches
+  the app's code-signing identity (bundle ID + team ID) and exact page host read
+  from the browser's address field, takes the username from the same form as the
+  secure field, never presses Return/submits, and fills only the run's target app
+  (Private mode: only the capture-bound process). Values never reach the brain or
+  model; the client never sends text-field values in element tables, masks the
+  filled fields in frames, and logs/history keep only the login name. Esc twice
+  cancels a presence prompt or fill in progress.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
