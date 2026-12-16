@@ -9,7 +9,8 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others (group write only for
+  wheel/admin or the user's own private group). It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -159,8 +160,27 @@ def ownership_issue() -> str | None:
     return None
 
 
+def _own_private_group(gid: int) -> bool:
+    """True for this user's own private group: their primary group, named
+    after them, with no other members. Debian, Ubuntu, Fedora and their
+    derivatives give every user one and default to umask 0002, so files the
+    user creates are group-writable, yet only the user can write them."""
+    if gid != os.getgid():
+        return False
+    try:
+        import grp
+        import pwd
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+        group = grp.getgrgid(gid)
+    except (ImportError, KeyError):
+        return False
+    return group.gr_name == user and set(group.gr_mem) <= {user}
+
+
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others, and group-writable
+    only for wheel/admin or the user's own private group."""
     if ownership_issue():
         return False
     try:
@@ -169,7 +189,7 @@ def _safe_owner(path: Path) -> bool:
         return False
     if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
         return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
+    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS or _own_private_group(st.st_gid)
 
 
 def trusted_executable(path: str | Path) -> str | None:

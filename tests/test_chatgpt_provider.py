@@ -212,6 +212,48 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     assert chatgpt.trusted_executable(link) == str(link)  # the path found is kept, not its target
 
 
+@posix_only
+@pytest.mark.parametrize(
+    ("group", "trusted"),
+    [
+        (("me", []), True),  # the user's own private group (umask 0002 on Debian, Ubuntu, Fedora)
+        (("me", ["me"]), True),
+        (("me", ["me", "mallory"]), False),  # another member could swap the file
+        (("staff", []), False),  # a shared primary group, named for no one
+    ],
+)
+def test_group_write_is_trusted_only_for_the_users_own_private_group(tmp_path, monkeypatch, group, trusted):
+    import grp
+    import pwd
+
+    name, members = group
+    gid = os.getgid()
+    real_getgrgid = grp.getgrgid
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me"))
+    monkeypatch.setattr(
+        grp,
+        "getgrgid",
+        lambda g: SimpleNamespace(gr_name=name, gr_mem=members) if g == gid else real_getgrgid(g),
+    )
+    exe = make_exe(tmp_path / "bin/codex", 0o775)
+    exe.parent.chmod(0o775)
+    if os.stat(exe).st_gid != gid:
+        pytest.skip("the temporary folder hands out another group (setgid parent)")
+    try:
+        assert (chatgpt.trusted_executable(exe) == str(exe)) is trusted
+        nobody = tmp_path / "nobody"
+        assert (chatgpt.find_codex(None, env={"PATH": str(exe.parent)}, home=nobody) == str(exe)) is trusted
+    finally:
+        exe.parent.chmod(0o755)
+
+
+@posix_only
+def test_group_write_by_a_group_that_is_not_the_users_primary_group_is_refused(tmp_path, monkeypatch):
+    exe = make_exe(tmp_path / "bin/codex", 0o775)
+    monkeypatch.setattr(os, "getgid", lambda: os.stat(exe).st_gid + 1)
+    assert chatgpt.trusted_executable(exe) is None
+
+
 def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     work = tmp_path / "work"
     marker = tmp_path / "ran"
