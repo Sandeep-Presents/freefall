@@ -569,6 +569,20 @@ impl<T: Transport> Client<T> {
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
         }
+        // Background mode must not steal foreground focus (#747): a Focus
+        // action (or Press on a text field, which focuses) is refused
+        // recoverably so the planner can use coordinates or ask for Drive.
+        // Dry-run above already planned it without posting anything.
+        if self.cfg.mode == Mode::Background
+            && (matches!(action, AxAction::Focus)
+                || (matches!(action, AxAction::Press)
+                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+        {
+            return Err(
+                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
+                    .into(),
+            );
+        }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
