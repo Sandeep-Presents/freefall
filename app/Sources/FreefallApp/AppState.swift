@@ -316,6 +316,12 @@ final class AppState: ObservableObject {
     @Published var draft = ""
     @Published var listening = false
     @Published var live = false
+    /// Teach-by-showing (#139): true while the user's own input is being
+    /// recorded (red indicator in the popover; Esc twice also stops).
+    @Published var recordingShow = false
+    /// The finished recording offered for review (name + parameters the
+    /// brain conversion detected), nil when nothing awaits review.
+    @Published var recordingReview: RecordingReview?
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
@@ -743,6 +749,9 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.onRecordingStopped = { [weak self] events in
+            DispatchQueue.main.async { self?.finishShowing(events) }
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -880,6 +889,108 @@ final class AppState: ObservableObject {
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
+    }
+
+    // MARK: - Teach by showing (#139)
+
+    /// What a finished recording offers for review, before saving.
+    struct RecordingReview: Identifiable, Equatable {
+        var id = UUID()
+        var events: [RecordedEvent]
+        var fileURL: URL?
+    }
+
+    /// Record the user's own clicks/keys/typing (opt-in, visible).
+    /// Needs a connected session with the input tap; says so plainly otherwise.
+    func startShowing() {
+        guard let session, status == .connected else {
+            overlay.model.showError("Connect to the brain first")
+            return
+        }
+        guard session.startRecording() else {
+            overlay.model.showError("Recording needs Input Monitoring")
+            return
+        }
+        recordingShow = true
+    }
+
+    /// Stop (button or Esc twice via the session) and offer the log for
+    /// review. The log file is written 0600 under ~/.freefall/recordings/.
+    func stopShowing() {
+        session?.stopRecording()  // fires onRecordingStopped -> finishShowing
+    }
+
+    func finishShowing(_ events: [RecordedEvent]) {
+        recordingShow = false
+        guard !events.isEmpty else { return }
+        let url = Self.writeRecordingLog(events)
+        recordingReview = RecordingReview(events: events, fileURL: url)
+    }
+
+    /// Delete the reviewed recording file and dismiss the review.
+    func discardRecording() {
+        if let url = recordingReview?.fileURL { try? FileManager.default.removeItem(at: url) }
+        recordingReview = nil
+    }
+
+    /// Save the reviewed showing as a routine in the local store.
+    ///
+    /// Conservative client-side conversion (the brain's `tasks/teach.py`
+    /// remains the authority when a log is converted there): element
+    /// clicks become `press` steps, typed words that appear in the
+    /// request become `type` steps by word index, secure typing and
+    /// everything else become `plan` steps (replay hands off). Typed
+    /// values that are not request words are parameters: confirming the
+    /// sheet folds each confirmed value into the saved request text, so
+    /// replay can reference it by word. Returns false (and keeps the
+    /// review open) when nothing portable was recorded.
+    @discardableResult
+    func saveShowing(name: String, request: String, parameters: [String: String]) -> Bool {
+        guard let review = recordingReview else { return false }
+        let words = request.split(separator: " ").map(String.init)
+        var steps: [RoutineStep] = []
+        for event in review.events {
+            switch event.kind {
+            case .click:
+                if let role = event.elementRole, let label = event.elementLabel, !label.isEmpty {
+                    steps.append(RoutineStep(action: "press", role: role, label: label))
+                } else {
+                    steps.append(RoutineStep(action: "plan"))
+                }
+            case .type:
+                if let text = event.text, let role = event.elementRole, let label = event.elementLabel,
+                   let idx = words.firstIndex(of: text) {
+                    steps.append(RoutineStep(action: "type", role: role, label: label, word: idx + 1))
+                } else {
+                    steps.append(RoutineStep(action: "plan"))
+                }
+            case .key:
+                steps.append(RoutineStep(action: "plan"))
+            }
+        }
+        guard !steps.isEmpty, steps.contains(where: { $0.action != "plan" }) else { return false }
+        let target = review.events.compactMap(\.app).first ?? ""
+        let plan = RoutinePlan(request: request, target: target, steps: steps)
+        guard routineStore.save(NamedRoutine(name: name, plan: plan)) else { return false }
+        sendRoutines()
+        discardRecording()
+        return true
+    }
+
+    /// Write one recording log (0600, folder 0700). Returns nil on failure
+    /// (the review still works from memory; nothing is sent anywhere).
+    static func writeRecordingLog(_ events: [RecordedEvent]) -> URL? {
+        let dir = RoutineStore.defaultDirectory.appendingPathComponent("recordings", isDirectory: true)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let url = dir.appendingPathComponent("showing-\(UUID().uuidString).json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(events) else { return nil }
+        guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return nil }
+        return url
     }
 
     // MARK: - Live

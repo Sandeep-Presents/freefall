@@ -605,12 +605,25 @@ public struct RoutineStep: Codable, Equatable, Sendable {
     public var role: String?
     public var label: String?
     public var word: Int?
+
+    public init(action: String, role: String? = nil, label: String? = nil, word: Int? = nil) {
+        self.action = action
+        self.role = role
+        self.label = label
+        self.word = word
+    }
 }
 
 public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+
+    public init(request: String, target: String, steps: [RoutineStep]) {
+        self.request = request
+        self.target = target
+        self.steps = steps
+    }
 }
 
 /// When a saved routine runs on its own (#140). Times are the Mac's local
