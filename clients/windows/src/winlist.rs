@@ -147,17 +147,16 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
-    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    let stem = file
-        .strip_suffix(".exe")
+    let want = exe_stem(name);
+    !want.is_empty() && exe_stem(image_path).eq_ignore_ascii_case(want)
+}
+
+/// The file name of a path without its .exe (`C:\x\Notepad.exe` -> `Notepad`).
+fn exe_stem(path: &str) -> &str {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    file.strip_suffix(".exe")
         .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    let want = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let want = want
-        .strip_suffix(".exe")
-        .or_else(|| want.strip_suffix(".EXE"))
-        .unwrap_or(want);
-    !want.is_empty() && stem.eq_ignore_ascii_case(want)
+        .unwrap_or(file)
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -173,7 +172,47 @@ pub fn find_target(
         .filter(|(_, w)| w.on_screen)
         .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, name)))
         .map(|(_, w)| w.owner)
-        .ok_or_else(|| format!("no visible window of an app named {name:?}; start it first"))
+        .ok_or_else(|| not_found(windows, name, image))
+}
+
+/// The error for a `--private NAME` that matched nothing, with a hint from
+/// the program names on screen (file names only, never window titles).
+fn not_found(windows: &[(isize, WindowInfo)], name: &str, image: &dyn Fn(u32) -> Option<String>) -> String {
+    let missing = format!("no visible window of an app named {name:?}");
+    let mut names: Vec<String> = Vec::new();
+    for (_, w) in windows.iter().filter(|(_, w)| w.on_screen) {
+        if let Some(path) = image(w.owner.pid) {
+            let stem = exe_stem(&path);
+            if !stem.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(stem)) {
+                names.push(stem.to_string());
+            }
+        }
+    }
+    if names.is_empty() {
+        return format!("{missing}; start it first");
+    }
+    // Store apps often run under a longer program name (Calculator is CalculatorApp).
+    let want = exe_stem(name).to_lowercase();
+    let close: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !want.is_empty() && n.to_lowercase().contains(&want))
+        .take(3)
+        .collect();
+    match close.as_slice() {
+        [] => format!(
+            "{missing}; start it first (--private takes the program's file name; visible now: {})",
+            names.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ")
+        ),
+        [one] => format!("{missing}; did you mean --private {one}?"),
+        many => format!(
+            "{missing}; did you mean one of: {}?",
+            many.iter()
+                .map(|n| format!("--private {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -357,6 +396,74 @@ mod tests {
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
+    }
+
+    #[test]
+    fn a_missing_target_names_the_programs_on_screen() {
+        let w = |pid, on_screen| WindowInfo {
+            owner: TargetBinding { pid, start_time: 1 },
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let apps = [
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator\CalculatorApp.exe",
+            r"C:\Windows\notepad.exe",
+            r"C:\x\chrome.exe",
+            r"C:\y\Chrome.EXE",
+            r"C:\x\calc.exe",
+            r"C:\x\a.exe",
+            r"C:\x\b.exe",
+            r"C:\x\c.exe",
+            r"C:\x\d.exe",
+            r"C:\x\e.exe",
+            r"C:\x\hidden.exe",
+        ];
+        let image = |pid: u32| apps.get(pid as usize).map(|p| p.to_string());
+        let list: Vec<_> = (0..apps.len() as u32)
+            .map(|pid| (pid as isize, w(pid, pid != 10)))
+            .collect();
+        // Calculator's program is CalculatorApp.exe: matching stays exact, the error hints.
+        assert_eq!(
+            find_target(&list, "Calculator", &image).unwrap_err(),
+            r#"no visible window of an app named "Calculator"; did you mean --private CalculatorApp?"#
+        );
+        assert_eq!(
+            find_target(&list, "calculatorapp", &image).unwrap(),
+            TargetBinding { pid: 0, start_time: 1 }
+        );
+        assert_eq!(
+            find_target(&list, r"C:\z\CALC", &image).unwrap(),
+            TargetBinding { pid: 4, start_time: 1 },
+            "an exact name still wins over a longer one"
+        );
+        assert_eq!(
+            find_target(&list, "c", &image).unwrap(),
+            TargetBinding { pid: 7, start_time: 1 }
+        );
+        assert_eq!(
+            find_target(&list, "ca", &image).unwrap_err(),
+            r#"no visible window of an app named "ca"; did you mean one of: --private CalculatorApp, --private calc?"#
+        );
+        assert_eq!(
+            find_target(&list, "h", &image).unwrap_err(),
+            r#"no visible window of an app named "h"; did you mean --private chrome?"#,
+            "once per program, any case; off-screen windows are left out"
+        );
+        assert_eq!(
+            find_target(&list, "word.exe", &image).unwrap_err(),
+            "no visible window of an app named \"word.exe\"; start it first (--private takes the program's \
+             file name; visible now: CalculatorApp, notepad, chrome, calc, a, b, c, d)"
+        );
+        assert_eq!(
+            find_target(&list, "", &image).unwrap_err(),
+            "no visible window of an app named \"\"; start it first (--private takes the program's file name; \
+             visible now: CalculatorApp, notepad, chrome, calc, a, b, c, d)"
+        );
+        let no_windows: Vec<(isize, WindowInfo)> = vec![(1, w(10, false))];
+        assert_eq!(
+            find_target(&no_windows, "word", &image).unwrap_err(),
+            r#"no visible window of an app named "word"; start it first"#
+        );
     }
 }
 
