@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import math
+from contextlib import aclosing
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
@@ -297,6 +298,36 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     assert [json.loads(c.args[0])["type"] for c in second.send.await_args_list] == [
         "session.update",
         "conversation.item.create",
+    ]
+
+
+def test_qwen_decodes_realtime_output_deltas():
+    async def run():
+        backend = QwenOmniBackend(api_key="fixture")
+        backend._ws = AsyncMock()
+        backend._ws.recv.side_effect = [
+            json.dumps(message)
+            for message in (
+                {"type": "response.text.delta", "delta": "typed reply"},
+                {"type": "response.audio_transcript.delta", "delta": "spoken reply"},
+                {"type": "response.audio.delta", "delta": "AQI="},
+                {"type": "response.done", "response": {"status": "completed"}},
+            )
+        ]
+        stream = backend.events()
+        async with aclosing(stream):
+            events = []
+            async for event in stream:
+                events.append((event.kind, event.text, event.audio))
+                if event.kind == "turn_complete":
+                    break
+            return events
+
+    assert asyncio.run(run()) == [
+        ("transcript_out", "typed reply", b""),
+        ("transcript_out", "spoken reply", b""),
+        ("audio_out", "", b"\x01\x02"),
+        ("turn_complete", "", b""),
     ]
 
 

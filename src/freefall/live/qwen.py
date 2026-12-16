@@ -36,6 +36,12 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     prefers_crops = False
     vendor = "qwen"
     function_call_event = "response.function_call_arguments.done"
+    text_delta_events = (
+        *OpenAIRealtimeBackend.text_delta_events,
+        "response.text.delta",
+        "response.audio_transcript.delta",
+    )
+    audio_delta_events = (*OpenAIRealtimeBackend.audio_delta_events, "response.audio.delta")
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
