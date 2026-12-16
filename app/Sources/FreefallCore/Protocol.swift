@@ -21,6 +21,8 @@ public enum EventType {
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
+    /// Nudge the brain to run its due-schedule check now (#140).
+    public static let schedulesCheck = "schedules.check"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
