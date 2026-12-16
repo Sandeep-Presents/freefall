@@ -104,9 +104,13 @@ class Feed:
         return f"{self.download_base}/{self.repo}/releases/download/{tag}/{name}"
 
     def check_url(self, url: str) -> None:
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            port = parts.port  # a malformed port is a refusal, not a crash
+        except ValueError:
+            raise UpdateError("Refused a download: updates come only from GitHub over HTTPS.") from None
         host = (parts.hostname or "").lower()
-        netloc = host if parts.port is None else f"{host}:{parts.port}"
+        netloc = host if port is None else f"{host}:{port}"
         if parts.scheme != self.scheme or netloc not in self.allowed or parts.username or parts.password:
             raise UpdateError(
                 f"Refused a download from {parts.scheme}://{netloc or '?'}: updates come only from GitHub over HTTPS."
@@ -115,15 +119,19 @@ class Feed:
     @classmethod
     def loopback(cls, base: str, keys_file: Path | None = None, repo: str = FEED_REPO) -> "Feed":
         """A fake GitHub on this machine (tests). Refuses any other address."""
-        parts = urlsplit(base.rstrip("/"))
+        try:
+            parts = urlsplit(base.rstrip("/"))
+            port = parts.port
+        except ValueError:
+            raise UpdateError(f"{TEST_FEED_ENV} must be http://127.0.0.1:PORT, got {base!r}") from None
         host = (parts.hostname or "").lower()
         try:
             loop = host == "localhost" or ipaddress.ip_address(host).is_loopback
         except ValueError:
             loop = False
-        if parts.scheme != "http" or not loop or parts.port is None:
+        if parts.scheme != "http" or not loop or port is None:
             raise UpdateError(f"{TEST_FEED_ENV} must be http://127.0.0.1:PORT, got {base!r}")
-        netloc = f"{host}:{parts.port}"
+        netloc = f"{host}:{port}"
         root = f"http://{netloc}"
         return cls(
             repo=repo,
