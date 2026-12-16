@@ -69,6 +69,8 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    /// While an opened app is unresolved, keys must not fall back to another app.
+    private var pendingOpenPath: String?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -136,7 +138,7 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
-    /// The frontmost app's pid: where drive-mode key events land.
+    /// The frontmost app receives Drive keys and is the last fallback in Background mode.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
@@ -172,8 +174,9 @@ public final class Executor {
             return Apps.find(name)?.processIdentifier
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        if let path = pendingOpenPath { return runningPID(path) }
         if let last = lastPID { return last }
-        if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
+        if let f = frontmostPID(), f != ownPID { return f }
         return nil
     }
 
@@ -292,6 +295,7 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        pendingOpenPath = nil
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -666,11 +670,15 @@ public final class Executor {
         if mode == .background, held.isEmpty {
             switch target {
             case .app(let path):
-                if let pid = runningPID(path) { lastPID = pid }
+                pendingOpenPath = path
             case .link(let url, let browser):
-                // A following key must not go to the app used before the link.
-                lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
+                lastPID = nil
+                pendingOpenPath = (browser ?? defaultHandler(url))?.path
             case .folder: break
+            }
+            if let path = pendingOpenPath, let pid = runningPID(path) {
+                lastPID = pid
+                pendingOpenPath = nil
             }
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
@@ -707,7 +715,18 @@ public final class Executor {
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app in
+            app.bundleURL.map { ($0.standardizedFileURL.path, app.processIdentifier) }
+        }
+        return Executor.matchingPID(for: url.path, resolvedPath: url.resolvingSymlinksInPath().path, in: apps)
+    }
+
+    static func matchingPID(for path: String, resolvedPath: String, in apps: [(path: String, pid: pid_t)]) -> pid_t? {
+        // Safari can be a symlink into a Cryptex. Compare paths because resolving
+        // the link can drop the trailing slash on a directory URL.
+        let exact = apps.filter { $0.path == path }
+        let matches = exact.isEmpty ? apps.filter { $0.path == resolvedPath } : exact
+        return matches.count == 1 ? matches[0].pid : nil
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)

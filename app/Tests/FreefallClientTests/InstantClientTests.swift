@@ -141,7 +141,7 @@ import Testing
         // A folder opens in Finder and names no app to type into.
         #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
         #expect(e.lastPID == 4242)
-        // An app that is not running yet (still launching) changes nothing.
+        // While the app launches, keep the last PID but do not route keys to it.
         e.runningPID = { _ in nil }
         #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && e.lastPID == 4242)
         // Dry-run and drive never retarget this way.
@@ -150,6 +150,62 @@ import Testing
             other.runningPID = { _ in 4242 }
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
+    }
+
+    @Test func backgroundKeysFollowSafariThroughItsSymlink() {
+        let path = "/Applications/Safari.app"
+        let resolved = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        let own = e.ownPID
+        e.frontmostPID = { own }
+        e.resolveOpen = { _ in .app(path: path) }
+        e.performOpen = { _, _ in nil }
+        e.runningPID = { requested in
+            guard requested == path else { return nil }
+            return Executor.matchingPID(for: requested, resolvedPath: resolved, in: [(resolved, 999999)])
+        }
+
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        let key = e.execute(.press(keys: ["cmd", "l"]), mapping: nil)
+        #expect(key.ok && key.error == nil)
+        #expect(poster.log.count == 4 && poster.log.allSatisfy { $0.1 == .process(999999) })
+
+        let link = executor(.background, opens: Opens())
+        link.defaultHandler = { _ in URL(fileURLWithPath: path, isDirectory: true) }
+        link.runningPID = e.runningPID
+        #expect(link.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(link.lastPID == 999999)
+    }
+
+    @Test func backgroundOpenPrefersTheExactBundleAndNeverGuessesBetweenCopies() {
+        let path = "/Applications/Browser.app"
+        let resolved = "/System/Applications/Browser.app"
+        func match(_ apps: [(String, pid_t)]) -> pid_t? {
+            Executor.matchingPID(for: path, resolvedPath: resolved, in: apps)
+        }
+        #expect(match([(resolved, 1), (path, 2)]) == 2)
+        #expect(match([("/tmp/Browser.app", 1), (resolved, 2)]) == 2)
+        #expect(match([("/tmp/Browser.app", 1)]) == nil)
+        #expect(match([(resolved, 1), (resolved, 2)]) == nil)
+        #expect(match([(path, 1), (path, 2)]) == nil)
+        #expect(match([]) == nil)
+    }
+
+    @Test func ambiguousBackgroundOpenDoesNotSendKeysToThePreviousApp() {
+        let e = executor(.background, opens: Opens())
+        e.frontmostPID = { 123 }
+        e.runningPID = { _ in 42 }
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(e.targetPID(at: nil) == 42)
+        e.runningPID = { _ in nil }
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Safari.app", isDirectory: true) }
+        for target in ["Safari", "https://example.com"] {
+            #expect(e.execute(.open(target: target), mapping: nil).ok)
+            #expect(e.targetPID(at: nil) == nil)
+        }
+        e.runningPID = { _ in 99 }
+        #expect(e.targetPID(at: nil) == 99)
     }
 
     /// Demo parity: "take a screenshot of just the board, now paste that under
