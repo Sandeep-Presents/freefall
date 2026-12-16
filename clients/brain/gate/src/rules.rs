@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::deny::{deny_text, normalize_for_deny, windows_deny_text};
+use crate::deny::{deny_text, join_continuations, normalize_for_deny, starts_freefall_agent, windows_deny_text};
 
 /// The client's OS (session.create `platform`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,14 +320,34 @@ impl Rules {
         None
     }
 
+    /// The deny and agent rules for typed text, on one `type` line or on
+    /// the whole line typed before a Return.
+    pub fn text_rules(&self, text: &str) -> Option<Verdict> {
+        // The Windows check reads the raw text: normalize_for_deny drops
+        // backslashes, which are path separators on Windows.
+        let joined = join_continuations(text);
+        if deny_text(&normalize_for_deny(text))
+            || (joined != text && deny_text(&normalize_for_deny(&joined)))
+            || (self.platform == Platform::Windows && windows_deny_text(text))
+        {
+            return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+        }
+        match starts_freefall_agent(text) {
+            Some(Action::Deny) => Some(Verdict::new(
+                Action::Deny,
+                "starts another Freefall agent with its checks off",
+            )),
+            Some(Action::Confirm) => Some(Verdict::new(Action::Confirm, "starts another Freefall agent")),
+            _ => None,
+        }
+    }
+
     /// Rules 1 and 2: hard deny and always-confirm, or None.
     pub fn rule_check(&self, cmd: &Command, held: &[String]) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.text.as_deref().unwrap_or("");
-            // The Windows check reads the raw text: normalize_for_deny drops
-            // backslashes, which are path separators on Windows.
-            if deny_text(&normalize_for_deny(text)) || (self.platform == Platform::Windows && windows_deny_text(text)) {
-                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+            if let Some(v) = self.text_rules(text) {
+                return Some(v);
             }
             if has_line_break(text) {
                 // Typing this presses Return mid-text in whatever app has focus.
@@ -645,5 +665,45 @@ mod tests {
             ..Command::default()
         });
         assert!(r.held.is_empty());
+    }
+
+    #[test]
+    fn text_rules_handle_continuations_and_self_launch() {
+        let mac = Rules::new(Platform::Macos);
+        let typed = |text: &str| Command {
+            verb: "type".into(),
+            text: Some(text.into()),
+            ..Command::default()
+        };
+        let v = mac.rule_check(&typed("su\\\ndo ls"), &[]).unwrap();
+        assert_eq!((v.action, v.reason.as_str()), (Action::Deny, "dangerous shell text"));
+
+        // Dangerous shell text still wins over a self-launch confirm.
+        let v = mac
+            .rule_check(&typed("freefall run --live --text hi; rm -rf ~"), &[])
+            .unwrap();
+        assert_eq!((v.action, v.reason.as_str()), (Action::Deny, "dangerous shell text"));
+
+        // Self-launch with checks off denies even when confirmations are off.
+        let deny_cmd = typed("freefall run --live --yes-live --text hi");
+        let v = mac.rule_check(&deny_cmd, &[]).unwrap();
+        assert_eq!(
+            (v.action, v.reason.as_str()),
+            (Action::Deny, "starts another Freefall agent with its checks off")
+        );
+        assert_eq!(mac.without_confirmations(&deny_cmd, v.clone(), &[]), v);
+
+        // Plain self-launch asks, and runs with confirmations off.
+        let ask_cmd = typed("freefall run --text hi");
+        let v = mac.rule_check(&ask_cmd, &[]).unwrap();
+        assert_eq!(
+            (v.action, v.reason.as_str()),
+            (Action::Confirm, "starts another Freefall agent")
+        );
+        let off = mac.without_confirmations(&ask_cmd, v, &[]);
+        assert_eq!(
+            (off.action, off.reason.as_str()),
+            (Action::Allow, "starts another Freefall agent (confirmations off)")
+        );
     }
 }
