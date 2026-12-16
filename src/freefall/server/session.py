@@ -657,6 +657,10 @@ class Session:
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                # Stop can cancel listen() before it starts and takes ownership
+                # of the early run. After take(), cancel() is a no-op.
+                if early is not None:
+                    self.transcription.add_done_callback(lambda _: early.cancel())
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
