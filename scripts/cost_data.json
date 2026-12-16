@@ -1,0 +1,70 @@
+{
+  "checked": "2026-12-16",
+  "workload": {
+    "requests_per_hour": 120,
+    "turns_per_request": 2,
+    "frames_per_turn": 1,
+    "image_tokens_per_frame": 1750,
+    "text_tokens_per_turn": 250,
+    "output_tokens_per_turn": 30,
+    "decider_checks_per_hour": 120,
+    "decider_input_tokens": 400,
+    "decider_output_tokens": 10,
+    "speech_minutes_per_hour": 10
+  },
+  "decider": {
+    "model": "openai:gpt-6-luna",
+    "input_per_mtok": 0.1,
+    "output_per_mtok": 0.5,
+    "source": "https://developers.openai.com/api/docs/pricing"
+  },
+  "speech": {
+    "model": "openai:gpt-4o-mini-transcribe",
+    "per_minute": 0.003,
+    "source": "https://developers.openai.com/api/docs/pricing"
+  },
+  "planners": [
+    {
+      "model": "openrouter:google/gemini-3.1-flash-lite",
+      "input_per_mtok": 0.25,
+      "output_per_mtok": 1.5,
+      "source": "https://openrouter.ai/google/gemini-3.1-flash-lite",
+      "note": "The default planner. OpenRouter lists several hosts for this model, from $0.125 to $0.45 per million input tokens; this row uses the $0.25 one."
+    },
+    {
+      "model": "gemini:gemini-3.1-flash-lite",
+      "input_per_mtok": 0.25,
+      "output_per_mtok": 1.5,
+      "source": "https://ai.google.dev/gemini-api/docs/pricing",
+      "note": "Paid tier. Google also lists a free tier for this model."
+    },
+    {
+      "model": "anthropic:claude-haiku-5-5",
+      "input_per_mtok": 0.1,
+      "output_per_mtok": 0.5,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "note": "Price for prompts up to 100,000 tokens."
+    },
+    {
+      "model": "openai:gpt-6-luna",
+      "input_per_mtok": 0.1,
+      "output_per_mtok": 0.5,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "note": "Standard tier."
+    },
+    {
+      "model": "deepseek:deepseek-flash",
+      "input_per_mtok": 0.3,
+      "output_per_mtok": 1.2,
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "note": "Peak rate. Off-peak hours cost half."
+    },
+    {
+      "model": "ollama:<model>, lmstudio:<model>, vllm:<model>",
+      "input_per_mtok": 0.0,
+      "output_per_mtok": 0.0,
+      "source": "",
+      "note": "Runs on your own computer: no charge per request. You pay for the hardware and electricity, and the model must read images. With `--decider local` and a speech model on your computer, the whole hour is $0."
+    }
+  ]
+}
