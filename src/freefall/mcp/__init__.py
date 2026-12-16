@@ -19,6 +19,8 @@ from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+CONTROL_QUERY_TIMEOUT_S = 10.0
+CONTROL_QUERIES = {"observe", "tasks", "task_status"}
 
 
 class LocalHTTP(FastMCP):
@@ -94,9 +96,12 @@ class Bridge:
             if token is not None:
                 request["token"] = token
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
+                async with asyncio.timeout(CONTROL_QUERY_TIMEOUT_S if op in CONTROL_QUERIES else None):
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    response = json.loads(await reader.readline())
+            except TimeoutError:
+                raise ValueError("Brain control query timed out") from None
             finally:
                 writer.close()
             if token is not None and response.get("error") == "unauthorized":
