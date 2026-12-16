@@ -8,7 +8,8 @@
 //! Never run on real Linux by its author; it needs libpipewire-0.3 and clang
 //! to build, so it is compiled only where those exist (the Linux CI job).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -19,7 +20,9 @@ use pw::spa::pod::Pod;
 use crate::pixels::PixelFormat;
 use crate::portal_dbus::{FrameSource, RawFrame};
 
-type Latest = Arc<Mutex<Option<RawFrame>>>;
+type Latest = Arc<(Mutex<Option<RawFrame>>, Condvar)>;
+
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct PipeWireFrames {
     latest: Latest,
@@ -28,7 +31,24 @@ pub struct PipeWireFrames {
 
 impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
-        self.latest.lock().ok()?.clone()
+        let (lock, cvar) = &*self.latest;
+        let mut guard = lock.lock().ok()?;
+        if guard.is_none() {
+            let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+            while guard.is_none() {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let Ok((g, res)) = cvar.wait_timeout(guard, rem) else {
+                    return None;
+                };
+                guard = g;
+                if res.timed_out() {
+                    break;
+                }
+            }
+        }
+        guard.clone()
     }
 }
 
@@ -55,7 +75,7 @@ struct Negotiated {
 impl PipeWireFrames {
     pub fn start(fd: zbus::zvariant::OwnedFd, node: u32) -> Result<PipeWireFrames, String> {
         let fd: std::os::fd::OwnedFd = fd.into();
-        let latest: Latest = Arc::new(Mutex::new(None));
+        let latest: Latest = Arc::new((Mutex::new(None), Condvar::new()));
         let (stop, stop_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let shared = latest.clone();
@@ -95,7 +115,7 @@ impl PipeWireFrames {
                         format: None,
                         size: [0, 0],
                     })
-                    .param_changed(|_, n, id, param| {
+                    .param_changed(|stream, n, id, param| {
                         let Some(param) = param else { return };
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
@@ -104,6 +124,51 @@ impl PipeWireFrames {
                         if info.parse(param).is_ok() {
                             n.format = layout(info.format());
                             n.size = [info.size().width, info.size().height];
+                            let data_types: i32 = (1 << spa::buffer::DataType::MemFd.as_raw())
+                                | (1 << spa::buffer::DataType::MemPtr.as_raw());
+                            let buf_obj = spa::pod::Object {
+                                type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+                                id: spa::param::ParamType::Buffers.as_raw(),
+                                properties: vec![
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_buffers,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                                            spa::utils::ChoiceFlags::empty(),
+                                            spa::utils::ChoiceEnum::Range {
+                                                default: 2,
+                                                min: 1,
+                                                max: 8,
+                                            },
+                                        ))),
+                                    },
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_blocks,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Int(1),
+                                    },
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                                            spa::utils::ChoiceFlags::empty(),
+                                            spa::utils::ChoiceEnum::Flags {
+                                                default: data_types,
+                                                flags: vec![data_types],
+                                            },
+                                        ))),
+                                    },
+                                ],
+                            };
+                            if let Ok((cursor, _)) = spa::pod::serialize::PodSerializer::serialize(
+                                std::io::Cursor::new(Vec::new()),
+                                &spa::pod::Value::Object(buf_obj),
+                            ) {
+                                let bytes = cursor.into_inner();
+                                if let Some(pod) = Pod::from_bytes(&bytes) {
+                                    let _ = stream.update_params(&mut [pod]);
+                                }
+                            }
                         }
                     })
                     .process(move |stream, n| {
@@ -135,8 +200,9 @@ impl PipeWireFrames {
                             format,
                             data: bytes[offset..end].to_vec(),
                         };
-                        if let Ok(mut l) = shared.lock() {
+                        if let Ok(mut l) = shared.0.lock() {
                             *l = Some(frame);
+                            shared.1.notify_all();
                         }
                     })
                     .register();
