@@ -20,7 +20,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
-from .utterance import clean_transcript
+from .utterance import clean_transcript, heard_speech
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -112,6 +112,13 @@ class VoicePipeline:
         r = cb(text)
         if asyncio.iscoroutine(r):
             await r
+
+    async def run_recording(self, pcm: bytes, rate: int) -> None:
+        """The talk key delimits one utterance, even when the speaker pauses."""
+        self._fired = False
+        self.had_final_decision_failure = False
+        if heard_speech(pcm, rate):
+            await self._final(pcm, rate, time.monotonic())
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
         start = time.monotonic()

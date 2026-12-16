@@ -346,6 +346,8 @@ Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `stru
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
+On Windows, install the Python `voice` extra (`pip install -e ".[voice]"` from a checkout) and use `freefall run --push-to-talk` for a single request. Hold F8, wait for `Recording...`, speak, then release F8. Esc cancels recording. The microphone closes before the selected `--stt` provider receives the audio. Pauses stay inside the same request. Silent clips and recordings reaching 60 seconds are discarded. The command uses dry-run by default.
+
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
 Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.

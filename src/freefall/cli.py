@@ -982,8 +982,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_final=on_final,
         early=early_enabled(cfg),
     )
-    source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
-    out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
+    push_to_talk = getattr(args, "push_to_talk", False)
+    if push_to_talk:
+        out(f"Hold F8 to speak, release to transcribe with {stt.name}. Esc cancels.")
+    else:
+        source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+        out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def mic_with_feedback():
         # A microphone has no end of file. Report each kind of final failure
@@ -1005,8 +1009,15 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     async def run_pipe() -> None:
         try:
-            async with aclosing(source):
-                await pipe.run(source if args.voice_file else mic_with_feedback())
+            if push_to_talk:
+                from .audio.push_to_talk import RATE, record
+
+                pcm = await record(cancelled=lambda: brain.killswitch.stopped, on_start=lambda: out("Recording..."))
+                if pcm and not brain.killswitch.stopped:
+                    await pipe.run_recording(pcm, RATE)
+            else:
+                async with aclosing(source):
+                    await pipe.run(source if args.voice_file else mic_with_feedback())
         except asyncio.CancelledError:
             first.cancel()
             raise
@@ -1042,6 +1053,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 
 def cmd_run(args) -> int:
+    if getattr(args, "push_to_talk", False):
+        if sys.platform != "win32":
+            print("--push-to-talk requires Windows", file=sys.stderr)
+            return 2
+        if args.voice_file or args.text is not None:
+            print("--push-to-talk cannot be combined with --voice-file or --text", file=sys.stderr)
+            return 2
+        args.voice = True
     cfg = _config_from_args(args)
     if args.voice or args.voice_file:
         from .audio import local_speech
@@ -1272,6 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev | nemotron")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument("--push-to-talk", action="store_true", help="Windows: hold F8 for one voice request, Esc to cancel")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
