@@ -17,7 +17,18 @@ OUT="$ROOT/.scratch/appimage"
 CACHE="$OUT/cache"
 APPDIR="$OUT/Freefall.AppDir"
 FEATURES="--features pipewire"
-[ "${1:-}" = "--no-pipewire" ] && FEATURES=""
+usage() { printf '%s\n' "Usage: $0 [--no-pipewire]"; }
+
+if [ "$#" -gt 1 ]; then
+  usage >&2
+  exit 2
+fi
+case "${1:-}" in
+  "") ;;
+  --no-pipewire) FEATURES="" ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
 
 if [ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]; then
   echo "build-appimage.sh runs on Linux x86_64 only" >&2
