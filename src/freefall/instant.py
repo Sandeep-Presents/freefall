@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
@@ -217,6 +218,7 @@ def match(
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None
+    s = unicodedata.normalize("NFC", s)
     low = s.lower()
     # Split the verb on any whitespace run, not just a literal space: pasted
     # or dictated text may carry a tab or nonbreaking space after the verb
