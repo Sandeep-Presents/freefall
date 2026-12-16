@@ -1,5 +1,8 @@
 # Freefall for Windows
 
+For an optional graphical task preview with provider profiles, custom endpoints,
+and ChatGPT via the signed Windows Codex CLI, see [Freefall Desktop](desktop/README.md).
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.

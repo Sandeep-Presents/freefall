@@ -1,0 +1,96 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ Title="Freefall Desktop" Background="#F4F5F7" Foreground="#19202B" FontFamily="Segoe UI, Microsoft YaHei UI"
+ FontSize="14" Width="940" Height="675" MinWidth="835" MinHeight="605" WindowStartupLocation="CenterScreen">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#253043"/><Setter Property="Background" Value="#EDF0F4"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="16,9"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".82"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Padding" Value="9,8"/><Setter Property="BorderBrush" Value="#D5DAE2"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style TargetType="ComboBox"><Setter Property="Padding" Value="9,7"/><Setter Property="Height" Value="37"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style TargetType="Label"><Setter Property="Foreground" Value="#526073"/><Setter Property="Padding" Value="0,13,0,6"/></Style>
+  <Style TargetType="Border" x:Key="Card" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+   <Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="15"/><Setter Property="Padding" Value="22"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="24,0,24,22">
+  <Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition/></Grid.RowDefinitions>
+  <DockPanel VerticalAlignment="Center">
+   <Path Data="M0 0 L19 6 C36 13 20 34 8 22 Q5 19 0 0Z" Fill="#FF582E" VerticalAlignment="Center"/>
+   <TextBlock Margin="12,0,10,0" Text="Freefall" FontWeight="Bold" FontSize="25"/>
+   <TextBlock Text="Windows" VerticalAlignment="Center" Foreground="#657187"/>
+   <Border Background="#FFE7DC" CornerRadius="14" Padding="13,5" HorizontalAlignment="Right">
+    <TextBlock Text="Dry run" Foreground="#A43614" FontWeight="SemiBold"/>
+   </Border>
+  </DockPanel>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="320"/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Card}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel Name="Settings">
+      <TextBlock Text="Model settings" FontSize="19" FontWeight="SemiBold"/>
+      <Label Content="Provider"/><ComboBox Name="Vendor"/>
+      <Label Content="Model ID"/><ComboBox Name="Model" IsEditable="True" IsTextSearchEnabled="False"/>
+      <StackPanel Name="Api">
+       <Label Content="Base URL"/><TextBox Name="Url"/>
+       <Label Content="API Key"/><PasswordBox Name="Key" Padding="9,8" BorderBrush="#D5DAE2"/>
+      </StackPanel>
+      <Border Background="#F5F7F9" CornerRadius="9" Padding="13" Margin="0,17,0,17">
+       <TextBlock Name="Hint" Foreground="#546277" LineHeight="21" FontSize="13"/>
+      </Border>
+      <UniformGrid Columns="2">
+       <Button Name="Test" Content="Test" Margin="0,0,5,0"/>
+       <Button Name="Save" Content="Save" Background="#212B3A" Foreground="White" Margin="5,0,0,0"/>
+      </UniformGrid>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
+   <Grid Grid.Column="2">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="16"/><RowDefinition/></Grid.RowDefinitions>
+    <Border Style="{StaticResource Card}">
+     <StackPanel>
+      <DockPanel>
+       <TextBlock Text="New task" FontWeight="SemiBold" FontSize="19"/>
+       <TextBlock Name="State" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#147569"/>
+      </DockPanel>
+      <TextBox Name="Prompt" Margin="0,15,0,12" Height="98" VerticalContentAlignment="Top" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="6000" FontSize="16" Background="#F6F7F9" Padding="12"/>
+      <DockPanel Name="Target">
+       <TextBlock Text="Share" VerticalAlignment="Center" Margin="0,0,12,0"/>
+       <ComboBox Name="Scope" IsEditable="True" IsTextSearchEnabled="False"/>
+      </DockPanel>
+      <TextBlock Name="Notice" FontSize="13" Foreground="#606D83" Margin="0,10,0,17"/>
+      <DockPanel>
+       <Button DockPanel.Dock="Right" Content="Run preview" Name="Run" Background="#DE431B" Foreground="White" Padding="24,10"/>
+       <Button DockPanel.Dock="Right" Content="Stop" Name="Stop" Margin="0,0,9,0"/>
+       <TextBlock Text="Ctrl + Enter" VerticalAlignment="Center" Foreground="#667184"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <Border Grid.Row="2" Style="{StaticResource Card}">
+     <DockPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+       <TextBlock Text="Activity" FontSize="17" FontWeight="SemiBold"/>
+       <Button Name="Clear" Content="Clear" HorizontalAlignment="Right" Padding="10,4" FontSize="12"/>
+      </DockPanel>
+      <TextBox Name="Output" BorderThickness="0" Padding="0" IsReadOnly="True" VerticalContentAlignment="Top" Foreground="#36445A" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+     </DockPanel>
+    </Border>
+   </Grid>
+  </Grid>
+ </Grid>
+</Window>
