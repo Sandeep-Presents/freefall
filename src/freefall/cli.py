@@ -530,7 +530,13 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
+        try:
+            base = cfg.base_url(vendor)
+        except ValueError as exc:
+            # A base URL doctor cannot use (cleartext to another host,
+            # credentials in it): report it instead of a traceback.
+            return f"MISCONFIGURED: {exc}", f"The speech-to-text server URL is unusable: {exc}"
+        where = "sent to " + (base or vendor)
         key = _key_vendor(cfg.stt)
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")

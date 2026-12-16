@@ -368,6 +368,14 @@ def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     assert asyncio.run(probe_local("http://10.0.0.1:8178/v1")).startswith("REFUSED")
 
 
+def test_doctor_voice_check_reports_an_unusable_server_url(monkeypatch):
+    monkeypatch.setenv("FREEFALL_OPENAI_BASE_URL", "http://example.com/v1")
+    line, fix = voice_check(Config(stt="openai:gpt-4o-mini-transcribe"))
+    assert line.startswith("MISCONFIGURED")
+    assert "cleartext" in line
+    assert fix and "speech-to-text server URL" in fix
+
+
 def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     import freefall.cli as cli
 
