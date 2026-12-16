@@ -1030,7 +1030,7 @@ public final class ClientSession {
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                self.finish(cmd, out)
+                self.finish(cmd, out, action: command)
             }
         }
     }
@@ -1061,7 +1061,7 @@ public final class ClientSession {
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                self.finish(cmd, out)
+                self.finish(cmd, out, action: command)
             }
         }
     }
@@ -1075,8 +1075,24 @@ public final class ClientSession {
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
     }
 
-    func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
+    static func shouldBurstCapture(after action: Command, mode: String?, outcome: ExecOutcome) -> Bool {
+        guard outcome.ok, outcome.via != "noop",
+              mode == InputMode.background.rawValue || mode == InputMode.drive.rawValue else { return false }
+        switch action {
+        case .click, .double, .drag, .type, .press, .pressElement, .typeElement, .focusElement, .open, .releaseMouse:
+            return true
+        case .scroll(_, _, let dx, let dy):
+            return dx != 0 || dy != 0
+        default:
+            return false
+        }
+    }
+
+    func finish(_ cmd: WireCommand, _ out: ExecOutcome, action: Command? = nil) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        if let action, Self.shouldBurstCapture(after: action, mode: cmd.mode, outcome: out) {
+            capturer?.burstAfterAction()
+        }
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
