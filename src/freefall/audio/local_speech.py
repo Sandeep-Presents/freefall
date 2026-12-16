@@ -313,9 +313,10 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
-    wanted.append(os.environ.get("LANG", ""))
+    wanted.append(os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG", ""))
     for tag in wanted:
-        code = tag.replace("_", "-").split("-")[0].lower()
+        locale_tag = tag.partition(".")[0].partition("@")[0]
+        code = locale_tag.replace("_", "-").split("-")[0].lower()
         if code in supported:
             return code
     return supported[0]
