@@ -321,13 +321,16 @@ def build_context(
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
-    lines = [f"{'User asks' if guide else 'Task'}: {task}"]
-    if transcript:
-        lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
+    untrusted = [plain_note(t) for t in transcript[-5:]] if transcript else []
+    untrusted = [t for t in untrusted if t]
+    lines = [f"{'User asks' if guide else 'Task'}: {plain_note(task)}"]
+    if untrusted:
+        lines.append("User said (latest last): " + " | ".join(untrusted))
     if tasks_summary and tasks_summary != "none":
-        lines.append("Tasks:\n" + tasks_summary)
-    if notes:
-        lines.append("Notes: " + " | ".join(notes[-5:]))
+        lines.append("Tasks:\n" + ", ".join(plain_note(t) for t in tasks_summary.splitlines() if plain_note(t)))
+    note_texts = [t for t in (plain_note(n) for n in notes[-5:]) if t] if notes else []
+    if note_texts:
+        lines.append("Notes: " + " | ".join(note_texts))
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
@@ -359,9 +362,13 @@ def build_context(
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:
-        lines.append("Feedback: " + " | ".join(feedback[-6:]))
+        fb = [t for t in (plain_note(f) for f in feedback[-6:]) if t]
+        if fb:
+            lines.append("Feedback: " + " | ".join(fb))
     for h in hints or []:
-        lines.append(h)
+        plain = plain_note(h)
+        if plain:
+            lines.append(plain)
     if guide:
         lines.append(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
