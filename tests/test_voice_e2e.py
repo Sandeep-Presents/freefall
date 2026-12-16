@@ -377,3 +377,44 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
     wire(cfg, body, monkeypatch)
     assert posts == ["https://api.openai.com/v1/audio/transcriptions"]
     assert offline == []
+
+
+@pytest.mark.parametrize("word", ["停", "停止", "停下", "别动", "取消", "やめて", "止めて", "ストップ", "止まれ"])
+def test_repeated_stop_with_optional_separators(word):
+    for text in (word * 2, word * 3, f"{word}，{word * 2}", f"{word * 2}、{word}"):
+        assert is_stop(text + "！"), text
+    assert not is_stop(word * 4)
+    assert not is_stop(f"{word * 2}、{word * 2}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["不要停停停", "停止停止播放", "取消取消订阅", "停，止停止", "やめてやめてと書いて", "stopstop", "멈춰멈춰"],
+)
+def test_joined_stops_only_match_whole_chinese_or_japanese_requests(text):
+    assert not is_stop(text)
+
+
+@pytest.mark.parametrize("lang, text", [("zh", "停停停！"), ("zh", "停，停停！"), ("ja", "やめてやめて")])
+def test_joined_stop_interrupts_before_the_next_command(lang, text, offline, whisper, monkeypatch):  # noqa: F811
+    as_brain_host(monkeypatch, "macos")
+    # The WAV supplies speech energy. The fake recognizer supplies the transcript.
+    whisper.text = text
+
+    async def body(c, created, planner):
+        c.hold.clear()
+        await c.send("input.text.append", text="test")
+        await c.wait(lambda e: e["type"] == "computer.commands")
+        mark = len(c.events)
+        await c.speak("en_stop")
+        response = await c.wait(lambda e: paused(e) or e["type"] == "error", start=mark)
+        c.hold.set()
+        await c.wait(finished, start=mark)
+        await c.settle()
+        assert paused(response), (response["data"], c.lines)
+        assert c.lines == [FIRST]
+        assert c.of("task.updated")[-1]["state"] == "stopped"
+        assert len(planner.calls) == 1 and c.of("error") == []
+
+    wire(local(lang), body, monkeypatch)
+    assert offline == []

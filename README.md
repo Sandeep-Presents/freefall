@@ -223,6 +223,8 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
+To stop a running task, hold the talk shortcut and say "stop" on its own. In Chinese and Japanese, the same stop word can be repeated two or three times even when the transcript has no spaces, as in `停停停` or `やめてやめて`.
+
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
 
 ```toml
