@@ -49,7 +49,10 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+// Frame mappings by seq, about one a second. A command names the frame its
+// model saw, and a thinking model can take longer than 16 s, so keep a
+// minute's worth like the macOS app (64). A mapping is a few numbers.
+const KEEP_FRAMES: usize = 64;
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {

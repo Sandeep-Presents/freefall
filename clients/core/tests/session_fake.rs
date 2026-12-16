@@ -152,6 +152,30 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn a_click_planned_on_an_older_frame_still_maps_while_the_model_thinks() {
+    // Frames come about once a second, and a thinking model can take longer
+    // than 16 s: the click it plans must still find its frame, as on macOS.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    for _ in 0..20 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    let click = |frame_seq| json!([{"cmd_id": "c", "line": "click 10 20", "frame_seq": frame_seq, "mode": "dry-run"}]);
+    let r = command(&mut brain, &mut c, click(1));
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    for _ in 0..50 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    // 70 frames later the first one is gone, so the click is refused, not guessed.
+    let r = command(&mut brain, &mut c, click(1));
+    assert_eq!(r[0]["error"], "no_frame_mapping");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
