@@ -82,10 +82,13 @@ voice = ["sounddevice==0.5.6"]
 # scripts/brain-lock.txt) and install.sh adds them on Python 3.12 or 3.13.
 # Nothing installs them at runtime. onnx-asr has the preprocessing and
 # decoding of each model family. 1.23.2 is the last ONNX Runtime with Intel
-# Mac wheels; it has wheels for Python up to 3.13.
+# Mac wheels, but has no Windows ARM64 wheel. Use 1.32.0 only on Windows
+# ARM64, where it provides native wheels for both supported Python versions.
 local-stt = [
   "onnx-asr==0.13.0; python_version >= '3.12' and python_version < '3.14'",
-  "onnxruntime==1.23.2; python_version >= '3.12' and python_version < '3.14'",
+  "onnxruntime==1.23.2; python_version >= '3.12' and python_version < '3.14' and sys_platform != 'win32'",
+  "onnxruntime==1.23.2; python_version >= '3.12' and python_version < '3.14' and sys_platform == 'win32' and platform_machine != 'ARM64'",
+  "onnxruntime==1.32.0; python_version >= '3.12' and python_version < '3.14' and sys_platform == 'win32' and platform_machine == 'ARM64'",
   "numpy==2.5.5; python_version >= '3.12' and python_version < '3.14'",
   "flatbuffers==26.12.11; python_version >= '3.12' and python_version < '3.14'",
   "protobuf==7.37.0; python_version >= '3.12' and python_version < '3.14'",

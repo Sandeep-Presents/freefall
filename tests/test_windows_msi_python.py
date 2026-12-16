@@ -11,9 +11,11 @@ These checks read the files only; the MSI itself is built on Windows in CI.
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "clients/windows/packaging/build-msi.ps1").read_text(encoding="utf-8")
@@ -141,9 +143,34 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
 
 
 def test_markers_are_evaluated_strictly(dmg):
-    assert dmg._for_platform("pywin32==312; sys_platform == 'win32'", "win32", "3.13")
-    assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")
+    assert dmg._for_platform("pywin32==312; sys_platform == 'win32'", "win32", "3.13", "AMD64")
+    assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13", "arm64")
     both = "onnx-asr==0.10.0; python_version >= '3.12' and python_version < '3.14'"
-    assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
-    with pytest.raises(SystemExit, match="unsupported marker"):
-        dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+    assert dmg._for_platform(both, "win32", "3.13", "AMD64")
+    assert not dmg._for_platform(both, "win32", "3.14", "AMD64")
+    for marker in ("platform_machine >= 'ARM64'", "platform_system == 'Windows'"):
+        with pytest.raises(SystemExit, match="unsupported marker"):
+            dmg._for_platform(f"x==1; {marker}", "darwin", "3.13", "arm64")
+
+
+@pytest.mark.parametrize(
+    "platform,machine,version",
+    [
+        ("win32", "ARM64", "1.32.0"),
+        ("win32", "AMD64", "1.23.2"),
+        ("darwin", "arm64", "1.23.2"),
+        ("darwin", "x86_64", "1.23.2"),
+        ("linux", "aarch64", "1.23.2"),
+    ],
+)
+def test_local_speech_selects_one_runtime_for_the_target(dmg, platform, machine, version):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    deps = project["optional-dependencies"]["local-stt"]
+    runtimes = [Requirement(d) for d in deps if d.startswith("onnxruntime==")]
+    for minor in ("3.11", "3.12", "3.13", "3.14"):
+        env = {"sys_platform": platform, "platform_machine": machine, "python_version": minor}
+        selected = [str(r.specifier) for r in runtimes if not r.marker or r.marker.evaluate(env)]
+        expected = version if minor in ("3.12", "3.13") else None
+        assert selected == ([f"=={expected}"] if expected else [])
+        pins = dmg.pinned(ROOT / "pyproject.toml", platform=platform, machine=machine, py_minor=minor)
+        assert pins.get("onnxruntime") == expected

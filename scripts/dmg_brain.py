@@ -151,23 +151,25 @@ _OPS = {
 }
 
 
-def _for_platform(dep: str, platform: str, py_minor: str) -> bool:
-    """Whether a dependency applies on sys.platform `platform` with Python
-    `py_minor`. Understood: `sys_platform == / != '...'` and
-    `python_version <op> 'X.Y'` clauses joined by `and`; any other marker stops
-    the build rather than guess."""
+def _for_platform(dep: str, platform: str, py_minor: str, machine: str) -> bool:
+    """Evaluate the target's platform and machine (== or !=) and Python
+    version comparisons joined by `and`. Reject other markers rather than guess."""
     if ";" not in dep:
         return True
     ok = True
     for clause in re.split(r"\s+and\s+", dep.split(";", 1)[1].strip()):
-        m = re.fullmatch(r"(sys_platform|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]", clause)
-        if not m or (m.group(1) == "sys_platform" and m.group(2) not in ("==", "!=")):
+        m = re.fullmatch(
+            r"(sys_platform|platform_machine|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9_.]+)['\"]", clause
+        )
+        if not m or (m.group(1) != "python_version" and m.group(2) not in ("==", "!=")):
             raise SystemExit(f"error: unsupported marker in dependency {dep!r}")
         key, op, value = m.groups()
-        if key == "sys_platform":
-            ok &= _OPS[op](platform, value)
-        else:
+        if key == "python_version":
+            if not re.fullmatch(r"\d+\.\d+", value):
+                raise SystemExit(f"error: unsupported marker in dependency {dep!r}")
             ok &= _OPS[op](tuple(map(int, py_minor.split("."))), tuple(map(int, value.split("."))))
+        else:
+            ok &= _OPS[op](platform if key == "sys_platform" else machine, value)
     return ok
 
 
@@ -177,6 +179,7 @@ def pinned(
     platform: str = "darwin",
     extras: tuple[str, ...] = BRAIN_EXTRAS,
     py_minor: str = PY_MINOR,
+    machine: str = "arm64",
 ) -> dict[str, str]:
     """Exact pins of the brain's runtime dependencies and `extras` (name ->
     version) that apply on sys.platform `platform` with Python `py_minor` (the
@@ -192,7 +195,7 @@ def pinned(
         deps = data["project"]["dependencies"] + [d for name in extras for d in optional[name]]
     out = {}
     for d in deps:
-        if not _for_platform(d, platform, py_minor):
+        if not _for_platform(d, platform, py_minor, machine):
             continue
         spec = d.split(";")[0].strip()
         m = re.fullmatch(r"([A-Za-z0-9_.\-]+)==([A-Za-z0-9_.+\-]+)", spec)
@@ -240,20 +243,19 @@ def check_lock(lock: dict[str, tuple[str, list[str]]], pins: dict[str, str], nam
         )
 
 
-# Each hash lock: file, uv's --python-platform, sys.platform for the markers,
-# the extras it ships, and the Python minor version it installs into.
+# Use the target's sys.platform and platform.machine(), never the build host's.
 TARGETS = {
-    "macos": (LOCK, "aarch64-apple-darwin", "darwin", BRAIN_EXTRAS, PY_MINOR),
-    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", (), WINDOWS_PY_MINOR),
+    "macos": (LOCK, "aarch64-apple-darwin", "darwin", "arm64", BRAIN_EXTRAS, PY_MINOR),
+    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", "AMD64", (), WINDOWS_PY_MINOR),
 }
 
 
 def target_pins(target: str, root: Path = ROOT) -> dict[str, str]:
     """Runtime and build-backend pins for one TARGETS entry."""
-    _, _, platform, extras, minor = TARGETS[target]
+    _, _, platform, machine, extras, minor = TARGETS[target]
     pyproject = root / "pyproject.toml"
-    return pinned(pyproject, platform=platform, extras=extras, py_minor=minor) | pinned(
-        pyproject, build=True, platform=platform, extras=extras, py_minor=minor
+    return pinned(pyproject, platform=platform, machine=machine, extras=extras, py_minor=minor) | pinned(
+        pyproject, build=True, platform=platform, machine=machine, extras=extras, py_minor=minor
     )
 
 
@@ -269,7 +271,7 @@ def write_lock(root: Path = ROOT, target: str = "macos") -> None:
     """Regenerate a hash lock (scripts/brain-lock.txt for the DMG,
     scripts/brain-lock-windows.txt for the MSI) from pyproject.toml's exact pins
     with uv (hashes from PyPI only, no config files, no resolution of extra deps)."""
-    lock_path, uv_platform, _, _, minor = TARGETS[target]
+    lock_path, uv_platform, _, _, _, minor = TARGETS[target]
     lock_file = root / lock_path.relative_to(ROOT)
     pins = target_pins(target, root)
     work = root / "build" / "dmg" / "lock"

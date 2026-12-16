@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Small checks of the CI gate (make ci) that no off-the-shelf tool does. Stdlib only.
 
-    python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
-                                                   writes them (markers dropped) for pip-audit
+    python3 scripts/ci/gate.py pins [--out FILE] [--audit]
+                                                   check exact pins, optionally list or audit all versions
     python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
@@ -18,7 +18,10 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
+from collections.abc import Iterator
+from itertools import zip_longest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -28,7 +31,17 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([A-Za-z0-9.+!-]+)$")
 
 
-def pins(out: Path | None) -> list[str]:
+def audit_batches(lines: list[str]) -> Iterator[list[str]]:
+    """pip-audit rejects two versions of one distribution in a single input."""
+    by_name: dict[str, list[str]] = {}
+    for line in lines:
+        name = re.sub(r"[-_.]+", "-", line.split("==")[0]).lower()
+        by_name.setdefault(name, []).append(line)
+    for batch in zip_longest(*by_name.values()):
+        yield [line for line in batch if line is not None]
+
+
+def pins(out: Path | None, *, audit: bool = False) -> list[str]:
     """Every requirement in pyproject.toml (runtime, build and every extra) must be `name==version`."""
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     reqs = list(data["project"].get("dependencies", []))
@@ -48,6 +61,24 @@ def pins(out: Path | None) -> list[str]:
     if out and not problems:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("".join(line + "\n" for line in sorted(lines, key=str.lower)))
+    if audit and not problems:
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / "pins.txt"
+            cmd = [
+                sys.executable,
+                "-m",
+                "pip_audit",
+                "--strict",
+                "--progress-spinner",
+                "off",
+                "--no-deps",
+                "--disable-pip",
+            ]
+            for batch in audit_batches(lines):
+                req.write_text("\n".join(batch) + "\n", encoding="utf-8")
+                if subprocess.run([*cmd, "-r", str(req)]).returncode:
+                    problems.append("pip-audit failed for Python dependency pins")
+                    break
     return problems
 
 
@@ -187,12 +218,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pins")
     p.add_argument("--out", type=Path)
+    p.add_argument("--audit", action="store_true")
     sub.add_parser("leaks")
     sub.add_parser("conflicts")
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
     if args.cmd == "pins":
-        problems = pins(args.out)
+        problems = pins(args.out, audit=args.audit)
     elif args.cmd == "leaks":
         problems = leaks()
     elif args.cmd == "conflicts":

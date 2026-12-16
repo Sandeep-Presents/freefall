@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -91,6 +92,23 @@ def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     assert gate.pins(out) == []
     lines = out.read_text().splitlines()
     assert lines and all("==" in line and ";" not in line for line in lines)
+
+
+def test_audit_checks_each_platform_pin_separately_and_propagates_failure(gate, monkeypatch, tmp_path):
+    batches = []
+
+    def audit(cmd):
+        lines = Path(cmd[-1]).read_text().splitlines()
+        names = [line.split("==")[0] for line in lines]
+        assert len(names) == len(set(names))
+        batches.append(lines)
+        return subprocess.CompletedProcess(cmd, returncode=int(len(batches) == 2))
+
+    monkeypatch.setattr(gate.subprocess, "run", audit)
+    out = tmp_path / "pins.txt"
+    assert gate.main(["pins", "--audit", "--out", str(out)]) == 1
+    assert sorted(line for batch in batches for line in batch) == sorted(out.read_text().splitlines())
+    assert all(any(line.startswith("onnxruntime==") for line in batch) for batch in batches)
 
 
 def test_leak_patterns(gate):
