@@ -108,6 +108,19 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_spoken_task_a_scripted_model_cannot_run_says_why():
+    # A voice request refused like a typed one: the model is scripted, so it
+    # only runs in dry-run. The user must hear that, not an audio failure.
+    async def run():
+        async with client(mode="background") as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await send(ws, "input.audio.end")
+            err = await until(ws, "error", code="dry_run_only")
+            assert "scripted" in err["message"] and "dry-run" in err["message"]
+
+    asyncio.run(run())
+
+
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):
