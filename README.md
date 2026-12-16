@@ -130,6 +130,8 @@ Grant Screen Recording, Accessibility and Input Monitoring to the terminal you r
 freefall doctor
 ```
 
+For a local Ollama model, `doctor` also tells you when the server lists other models but omits your configured model. Use `ollama list` to check the model name and tag.
+
 Dry run on your real screen. It prints the commands and the OS events they would cause, and injects nothing:
 
 ```bash

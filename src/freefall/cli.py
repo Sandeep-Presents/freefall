@@ -214,7 +214,23 @@ def _is_loopback(url: str) -> bool:
         return False
 
 
-def _local_server_status(r, url: str) -> str:
+OLLAMA_MODEL_NOT_LISTED = " (configured model not listed)"
+
+
+def _ollama_model_name(model: str) -> str:
+    """Compare Ollama names with the same default host, namespace and tag."""
+    model = model.lower().removeprefix("https://").removeprefix("http://")
+    parts = model.rsplit("/", 2)
+    if len(parts) == 1:
+        parts.insert(0, "library")
+    if len(parts) == 2:
+        parts.insert(0, "registry.ollama.ai")
+    if ":" not in parts[-1]:
+        parts[-1] += ":latest"
+    return "/".join(parts)
+
+
+def _local_server_status(r, url: str, *, ollama_model: str = "") -> str:
     if r.status_code != 200:
         return f"HTTP {r.status_code} ({url})"
     try:
@@ -228,13 +244,21 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    status = f"reachable at {url} ({len(data)} models)"
+    if ollama_model and data and all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in data):
+        if _ollama_model_name(ollama_model) not in {_ollama_model_name(item["id"]) for item in data}:
+            status += OLLAMA_MODEL_NOT_LISTED
+    return status
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
+    selected_vendor, selected_model = split_spec(cfg.provider)
+    # Ollama may serve cloud models that do not appear in the local list.
+    tag = selected_model.rsplit("/", 1)[-1].partition(":")[2].lower()
+    local_ollama_model = selected_model if tag != "cloud" and not tag.endswith("-cloud") else ""
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
@@ -246,10 +270,12 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             except ValueError as exc:
                 out.append((vendor, f"misconfigured: {exc}"))
                 continue
-            c = local_c if _is_loopback(url) else remote_c
+            loopback = _is_loopback(url)
+            c = local_c if loopback else remote_c
+            model = local_ollama_model if loopback and vendor == selected_vendor == "ollama" else ""
             try:
                 r = await c.get(f"{url}/models")
-                out.append((vendor, _local_server_status(r, url)))
+                out.append((vendor, _local_server_status(r, url, ollama_model=model)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
@@ -685,6 +711,11 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if dict(local).get("ollama", "").endswith(OLLAMA_MODEL_NOT_LISTED):
+        fixes.append(
+            f"Ollama did not list the configured model {cfg.provider}. "
+            "Run ollama list to check the name and tag. Select a listed model or pull the one you want."
+        )
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
