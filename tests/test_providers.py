@@ -438,3 +438,50 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_gemini_blocked_prompt(mock, monkeypatch):
+    seen = mock(lambda _: sse([{"promptFeedback": {"blockReason": "OTHER", "blockReasonMessage": "private"}}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="blocked the prompt") as exc:
+        collect(p)
+    assert "private" not in str(exc.value)
+    assert len(seen) == 1 and p.timing.done_at is None
+
+
+@pytest.mark.parametrize("candidates", [None, [None], [{"content": None}], [{"content": {"parts": {}}}]])
+def test_gemini_bad_candidate_envelope(mock, monkeypatch, candidates):
+    mock(lambda _: sse([{"candidates": candidates}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="candidate"):
+        collect(p)
+
+
+@pytest.mark.parametrize("part", [None, {"text": ["private"]}, {"text": 42}])
+def test_gemini_non_text_part(mock, monkeypatch, part):
+    mock(lambda _: sse([{"candidates": [{"content": {"parts": [part]}}]}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="part"):
+        collect(p)
+    assert p.timing.first_token_at is None
+
+
+def test_gemini_sparse_accounting(mock, monkeypatch):
+    events = [
+        {"usageMetadata": {"promptTokenCount": 7}},
+        {"usageMetadata": {"candidatesTokenCount": 3}},
+        {"usageMetadata": {"promptTokenCount": -1, "candidatesTokenCount": True}},
+        {"usageMetadata": "unknown"},
+    ]
+    mock(lambda _: sse(events))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    assert collect(p) == []
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 3)
+
+
+def test_gemini_does_not_echo_structured_error_status(mock, monkeypatch):
+    mock(lambda _: sse([{"error": {"status": {"account": "private"}, "message": "busy"}}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="busy") as exc:
+        collect(p)
+    assert "private" not in str(exc.value)
