@@ -46,6 +46,16 @@ pub fn pumped(get_message: i32) -> Pumped {
     }
 }
 
+/// Whether a message-loop exit lost the hooks unexpectedly: `GetMessageW`
+/// failed (-1), or `WM_QUIT` arrived when shutdown was not requested.
+pub fn loop_lost(pumped: Pumped, stopping: bool) -> bool {
+    match pumped {
+        Pumped::Message => false,
+        Pumped::Quit => !stopping,
+        Pumped::Failed => true,
+    }
+}
+
 /// When the hook thread dies, Esc twice can no longer be seen: the session
 /// stops as if the user pressed it (fail-safe), and the run ends.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
@@ -114,6 +124,11 @@ mod tests {
         assert_eq!(pumped(1), Pumped::Message);
         assert_eq!(pumped(0), Pumped::Quit);
         assert_eq!(pumped(-1), Pumped::Failed, "-1 is an error, not a message");
+        assert!(!loop_lost(Pumped::Message, false));
+        assert!(!loop_lost(Pumped::Quit, true), "requested shutdown is normal");
+        assert!(loop_lost(Pumped::Quit, false), "unexpected WM_QUIT loses the hooks");
+        assert!(loop_lost(Pumped::Failed, false));
+        assert!(loop_lost(Pumped::Failed, true));
         let mut a = InputArbiter::new();
         let d: Vec<Decision> = hooks_lost(5.0).into_iter().map(|e| a.observe(e, false)).collect();
         assert_eq!(d.last(), Some(&Decision::KillAll), "losing the hooks stops the session");
