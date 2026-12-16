@@ -204,14 +204,23 @@ fn not_found(windows: &[(isize, WindowInfo)], name: &str, image: &dyn Fn(u32) ->
             "{missing}; start it first (--private takes the program's file name; visible now: {})",
             names.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ")
         ),
-        [one] => format!("{missing}; did you mean --private {one}?"),
+        [one] => format!("{missing}; did you mean --private {}?", arg(one)),
         many => format!(
             "{missing}; did you mean one of: {}?",
             many.iter()
-                .map(|n| format!("--private {n}"))
+                .map(|n| format!("--private {}", arg(n)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// A program name as one command-line argument: quoted when it has a space.
+fn arg(name: &str) -> String {
+    if name.contains(' ') {
+        format!("\"{name}\"")
+    } else {
+        name.to_string()
     }
 }
 
@@ -458,6 +467,23 @@ mod tests {
             find_target(&list, "", &image).unwrap_err(),
             "no visible window of an app named \"\"; start it first (--private takes the program's file name; \
              visible now: CalculatorApp, notepad, chrome, calc, a, b, c, d)"
+        );
+        // A suggested name with a space is quoted, so it pastes back as one argument.
+        let spaced = [r"C:\x\Example Editor.exe", r"C:\x\Editor Two.exe"];
+        let image2 = |pid: u32| spaced.get(pid as usize).map(|p| p.to_string());
+        let one: Vec<_> = vec![(0, w(0, true))];
+        assert_eq!(
+            find_target(&one, "Editor", &image2).unwrap_err(),
+            r#"no visible window of an app named "Editor"; did you mean --private "Example Editor"?"#
+        );
+        assert_eq!(
+            find_target(&one, "Example Editor", &image2).unwrap(),
+            TargetBinding { pid: 0, start_time: 1 }
+        );
+        let two: Vec<_> = vec![(0, w(0, true)), (1, w(1, true))];
+        assert_eq!(
+            find_target(&two, "editor", &image2).unwrap_err(),
+            r#"no visible window of an app named "editor"; did you mean one of: --private "Example Editor", --private "Editor Two"?"#
         );
         let no_windows: Vec<(isize, WindowInfo)> = vec![(1, w(10, false))];
         assert_eq!(
