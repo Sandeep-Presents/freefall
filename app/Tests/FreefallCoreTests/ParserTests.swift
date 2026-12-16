@@ -41,6 +41,16 @@ import Testing
         #expect(cmd(#"note "remember this""#) == .note(text: "remember this"))
     }
 
+    @Test func openRejectsTextAfterTheQuotedName() {
+        for line in [#"open "Google Chrome"wait 1000"#, #"open "Google Chrome" wait 1000"#,
+                     "open 'Google Chrome'wait 1000", #"open "Chrome" extra"#] {
+            #expect(rejected(line)?.contains("one command per line") == true, "\(line)")
+        }
+        #expect(cmd(#"open "Google Chrome""#) == .open(target: "Google Chrome"))
+        #expect(cmd("open Google Chrome") == .open(target: "Google Chrome"))
+        #expect(cmd("open 'don't'") == .open(target: "don't"))
+    }
+
     @Test func lenientForms() {
         #expect(cmd("- click 10, 20") == .click(x: 10, y: 20, button: .left, count: 1))
         #expect(cmd("1. click 10 20") == .click(x: 10, y: 20, button: .left, count: 1))

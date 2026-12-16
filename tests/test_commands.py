@@ -22,6 +22,22 @@ def test_cut_off_quoted_text_is_rejected():
     assert cmd("say don't stop").args == {"text": "don't stop"}
 
 
+def test_open_rejects_text_after_the_quoted_name():
+    for line in (
+        'open "Google Chrome"wait 1000',
+        'open "Google Chrome" wait 1000',
+        "open 'Google Chrome'wait 1000",
+        'open "Chrome" extra',
+    ):
+        p = parse_line(line)
+        assert isinstance(p, Rejected) and "one command per line" in p.reason, line
+    assert cmd('open "Google Chrome"').args == {"text": "Google Chrome"}
+    assert cmd("open Google Chrome").args == {"text": "Google Chrome"}
+    assert cmd("open 'don't'").args == {"text": "don't"}
+    out = parse_all('open "Google Chrome"\nwait 1000\n')
+    assert [c.verb for c in out] == ["open", "wait"]
+
+
 def test_basic_verbs():
     assert cmd("move 10 20").args == {"x": 10, "y": 20}
     assert cmd("click 5 6").args == {"x": 5, "y": 6, "button": "left", "count": 1}

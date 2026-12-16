@@ -190,6 +190,30 @@ public enum CommandParser {
         return out
     }
 
+    /// True when a quoted string closes and more text follows on the line.
+    /// A model that drops the newline between commands writes
+    /// `open "Google Chrome"wait 1000`. The whole tail must not become the
+    /// app name. Single quotes stay lenient for an apostrophe inside the
+    /// name, so they only count when the tail starts with another verb.
+    static func trailingAfterQuote(_ text: String) -> Bool {
+        let s = Array(text.trimmingCharacters(in: .whitespaces))
+        guard let quote = s.first, quote == "\"" || quote == "'" else { return false }
+        var i = 1
+        while i < s.count {
+            if s[i] == "\\" { i += 2; continue }
+            if s[i] == quote {
+                guard i + 1 < s.count else { return false }
+                let tail = String(s[(i + 1)...]).trimmingCharacters(in: .whitespaces)
+                if tail.isEmpty { return false }
+                if quote == "\"" { return true }
+                let word = tail.prefix { $0.isLetter || $0 == "_" }.lowercased()
+                return verbs.contains(word) || verbAliases[word] != nil
+            }
+            i += 1
+        }
+        return false
+    }
+
     static func clean(_ line: String) -> String {
         var s = line
         for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
@@ -288,6 +312,9 @@ public enum CommandParser {
             let quoted = r.count >= 2 && (r.first == "\"" || r.first == "'") && r.last == r.first
             if !quoted, verbWord.first?.isUppercase == true { return nil }
             if r.hasPrefix(":") { r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            if verb == "open", trailingAfterQuote(r) {
+                return bad("open takes one quoted name and nothing after it: send one command per line")
+            }
             let text = unquote(r)
             switch verb {
             case "type":

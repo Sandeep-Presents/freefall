@@ -200,6 +200,51 @@ fn unquote(s: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// True when a quoted string closes and more text follows on the line. A
+/// model that drops the newline between commands writes
+/// `open "Google Chrome"wait 1000`. The whole tail must not become the app
+/// name. Single quotes stay lenient for an apostrophe inside the name, so
+/// they only count when the tail starts with another command verb.
+fn trailing_after_quote(s: &str) -> bool {
+    let s = s.trim();
+    let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        return false;
+    };
+    let mut escaped = false;
+    for (i, c) in s.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+            continue;
+        }
+        if c == quote {
+            let tail = s[i + c.len_utf8()..].trim();
+            if tail.is_empty() {
+                return false;
+            }
+            if quote == '"' {
+                return true;
+            }
+            let word: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
+                .collect::<String>()
+                .to_ascii_lowercase();
+            return matches!(
+                word.as_str(),
+                "move" | "click" | "double" | "drag" | "scroll" | "type" | "press" | "hold" | "release" | "wait" |
+                "inspect" | "say" | "done" | "task" | "note" | "point" | "focus" | "open" | "ink" | "copy" |
+                "doubleclick" | "double_click" | "dblclick" | "rightclick" | "right_click" | "mouse_move" | "hover" |
+                "key" | "hotkey" | "keypress" | "sleep" | "finish" | "write"
+            );
+        }
+    }
+    false
+}
+
 fn typed(text: String) -> Result<String, String> {
     match text.chars().count() {
         0 => Err("type needs text".into()),
@@ -326,6 +371,11 @@ pub fn parse(line: &str) -> Result<Line, String> {
             _ => return Err("wait out of range".into()),
         },
         "open" => {
+            if trailing_after_quote(quoted) {
+                return Err(
+                    "open takes one quoted name and nothing after it: send one command per line".into(),
+                );
+            }
             let target = unquote(quoted)?;
             if target.trim().is_empty()
                 || target.chars().count() > MAX_OPEN_CHARS
@@ -474,6 +524,26 @@ mod tests {
             }
         );
         assert!(open.posts_input(), "open acts, so the mode gate applies");
+        for bad in [
+            r#"open "Google Chrome"wait 1000"#,
+            r#"open "Google Chrome" wait 1000"#,
+            "open 'Google Chrome'wait 1000",
+            r#"open "Chrome" extra"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse("open Google Chrome").unwrap(),
+            Line::Open {
+                target: "Google Chrome".into()
+            }
+        );
+        assert_eq!(
+            parse("open 'don't'").unwrap(),
+            Line::Open {
+                target: "don't".into()
+            }
+        );
     }
 
     #[test]

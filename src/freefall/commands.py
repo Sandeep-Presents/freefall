@@ -258,6 +258,34 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _trailing_after_quote(text: str) -> bool:
+    """True when a quoted string closes and more text follows on the line.
+
+    A model that drops the newline between commands writes
+    `open "Google Chrome"wait 1000`. The whole tail must not become the app
+    name. Single quotes stay lenient for an apostrophe inside the name, so
+    they only count when the tail starts with another command verb.
+    """
+    s = text.strip()
+    if not s or s[0] not in "\"'":
+        return False
+    i = 1
+    while i < len(s):
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == s[0]:
+            tail = s[i + 1 :].strip()
+            if not tail:
+                return False
+            if s[0] == '"':
+                return True
+            word = re.match(r"[A-Za-z_]+", tail)
+            return bool(word and (word.group(0).lower() in VERBS or word.group(0).lower() in VERB_ALIASES))
+        i += 1
+    return False
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
     s = _PREFIX.sub("", s, count=1)
@@ -422,6 +450,8 @@ def parse_line(
             rest = rest[1:].strip()
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
+        if verb == "open" and _trailing_after_quote(rest):
+            return bad("open takes one quoted name and nothing after it: send one command per line")
         text = _unquote(rest)
         if verb in {"type"} and not text:
             return bad("type needs text")
