@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|drive] [--private NAME | --display N] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -25,6 +25,7 @@ pub struct Args {
     pub text: Option<String>,
     pub mode: Mode,
     pub private: Option<String>,
+    pub display: Option<u32>,
     pub fake: bool,
     pub seconds: u64,
 }
@@ -35,6 +36,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         text: None,
         mode: Mode::DryRun,
         private: None,
+        display: None,
         fake: false,
         seconds: 30,
     };
@@ -47,10 +49,21 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--display" => {
+                let id = value()?
+                    .parse::<u32>()
+                    .map_err(|_| "display must be a positive number")?;
+                if id == 0 || a.display.replace(id).is_some() {
+                    return Err("specify one positive display number".into());
+                }
+            }
             "--fake" => a.fake = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
+    }
+    if a.display.is_some() && a.private.is_some() {
+        return Err("--private chooses its own display".into());
     }
     // TODO(drive): drive stays refused until (1) a consent flow exists and
     // (2) the drive fixes from the #55 review have run on a real Windows
@@ -69,8 +82,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME | --display N] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -184,6 +196,12 @@ pub fn run_with_output(
             binding: hooks.target,
             name: name.clone(),
         };
+    }
+    if let Some(display) = a.display {
+        if a.private.is_some() || !backends.capture.displays().iter().any(|d| d.id == display) {
+            return Err(format!("display {display} unavailable for full screen capture"));
+        }
+        cfg.scope = CaptureScope::FullScreen { display };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -313,6 +331,18 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn display_must_be_unique_and_full_screen() {
+        assert_eq!(parse_args(&s(&["--display", "2"])).unwrap().display, Some(2));
+        for args in [
+            &["--display", "0"][..],
+            &["--display", "2", "--private", "app"],
+            &["--display", "1", "--display", "2"],
+        ] {
+            assert!(parse_args(&s(args)).is_err());
+        }
     }
 
     #[test]

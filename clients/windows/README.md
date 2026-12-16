@@ -6,9 +6,13 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide] [--private APP | --display N] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
+
+Use `--display 2` to share only the second monitor (1 is primary, others are ordered
+by left edge, then top edge). An unknown display fails before connecting.
+Private mode selects the target's monitor automatically and rejects this flag.
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
@@ -156,3 +160,46 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+
+## Optional floating panel (source builds)
+
+The English and Simplified Chinese WPF panel runs beside the Rust executable.
+It uses Windows .NET Framework 4.8 and System.Speech, with no NuGet packages.
+It is not part of the MSI. From the repository root, after Python setup in
+[CONTRIBUTING.md](../../CONTRIBUTING.md), run these commands in PowerShell.
+
+```powershell
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-windows
+.\clients\windows\panel\build.ps1
+.\.venv\Scripts\python.exe clients/windows/panel/demo.py --smoke
+.\clients\windows\panel\demo.cmd
+```
+
+The demo starts an isolated loopback brain with a scripted model and the fake
+desktop. Try “向下滚动” or “zoom in”. Closing the panel ends the demo.
+The build runs hidden checks of language switching, scope controls and quoting.
+
+For real tasks, start a trusted brain on the default loopback port in a separate
+terminal. Pick one provider and set its key in the brain environment only.
+Use a vision-capable model for screen tasks. For example, with DASHSCOPE_API_KEY
+and a Qwen vision model name in QWEN_MODEL:
+
+```powershell
+.\.venv\Scripts\python.exe -m freefall.cli serve --provider "qwen:$env:QWEN_MODEL"
+# In another terminal:
+.\clients\target\debug\FreefallPanel.exe
+```
+
+The panel uses the same target and input restrictions as the CLI. It starts
+in private dry-run mode. A dry run still shares the selected pixels and task
+with the configured brain and model. Background actions require an app target.
+The CLI refuses confirmation requests. Esc twice stops a session except for
+the elevated-window limitation above. Ctrl+Alt+F8 restores and focuses the
+idle panel. The panel uses per-monitor DPI awareness and minimizes before
+launching the client. The target should be visible before submitting.
+
+Dictation uses the installed desktop zh-CN or en-US recognizer and the default
+microphone only when requested. Review the transcript and submit manually.
+If the language is unavailable, type or use Windows dictation (Win+H, which
+may go online). Do not put sensitive information in requests. The Rust CLI
+receives task text as a process argument.

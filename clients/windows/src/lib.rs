@@ -39,7 +39,7 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => format!("your full screen (display {})", a.display.unwrap_or(1)),
     };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
@@ -109,6 +109,8 @@ mod tests {
             disclosure(&full).contains("running as administrator has focus"),
             "the hooks' known gap is said"
         );
+        let second = runner::parse_args(&["--display".into(), "2".into()]).unwrap();
+        assert!(disclosure(&second).contains("display 2"));
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
     }
