@@ -123,6 +123,8 @@ public final class ClientSession {
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    /// Replaced in tests, so no real input tap is needed.
+    var makeTap: (SessionClock) -> UserInputTap = { UserInputTap(clock: $0) }
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
@@ -246,7 +248,7 @@ public final class ClientSession {
         }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
-            let t = UserInputTap(clock: clock)
+            let t = makeTap(clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
             t.onDecision = { [weak self] d, _ in
