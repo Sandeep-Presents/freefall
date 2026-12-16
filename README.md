@@ -68,6 +68,9 @@ text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+If a planner reply is empty or contains only whitespace, Freefall stops the task and names
+the model that returned no text. It does not send the screen again for another attempt.
+
 ## How it works
 
 <p align="center">
