@@ -219,6 +219,29 @@ def test_linux_bad_hash_installs_nothing(tmp_path, linux_release):
     assert not (dest / "freefall").exists() and not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("symlink", [False, True])
+def test_linux_refuses_an_install_target_that_is_a_directory(tmp_path, linux_release, symlink):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    dest.mkdir()
+    existing = dest / "freefall"
+    if symlink:
+        path = tmp_path / "existing"
+        path.mkdir()
+        existing.symlink_to(path, target_is_directory=True)
+    else:
+        existing.mkdir()
+    marker = existing / "keep"
+    marker.write_text("existing file", encoding="utf-8")
+
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64")
+    assert r.returncode != 0
+    assert "is a directory" in r.stderr
+    assert marker.read_text(encoding="utf-8") == "existing file"
+    assert list(existing.iterdir()) == [marker]
+    assert not leftovers(tmp_path)
+
+
 def test_linux_other_arch_is_refused(tmp_path, linux_release):
     r = run(tmp_path, linux_release, tmp_path / "bin", FREEFALL_OS="Linux", FREEFALL_ARCH="aarch64")
     assert r.returncode != 0 and "x86_64" in r.stderr

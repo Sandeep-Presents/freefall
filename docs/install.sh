@@ -152,6 +152,7 @@ install_linux() {
   download_checked "$APPIMAGE_NAME"
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
+  [ ! -d "$DEST/freefall" ] || fail "$DEST/freefall is a directory"
   chmod 755 "$TMP/$APPIMAGE_NAME"
   mv "$TMP/$APPIMAGE_NAME" "$DEST/freefall" || fail "could not write $DEST/freefall"
   say "Installed $DEST/freefall"
