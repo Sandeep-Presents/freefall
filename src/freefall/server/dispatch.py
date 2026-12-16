@@ -213,6 +213,16 @@ class WireSink(Executor):
 
     async def execute(self, cmd, frame):
         s = self.s
+        # Browser-lane page rows (#135): the gate has already allowed this
+        # line (Brain._dispatch runs it before execute). Act through
+        # DevTools instead of the client; Dry-run only plans, Guide never
+        # acts (checked below), and a stop cancels pending input events.
+        if cmd.verb in ELEMENT_REF_VERBS and (cmd.args.get("element") or {}).get("source") == "page":
+            if s.mode == "guide":
+                return ExecResult(cmd, error="guide_mode: Guide never acts")
+            if s.mode == "dry-run":
+                return ExecResult(cmd, posted_t=s.clock.now())
+            return await self._execute_page(cmd, frame)
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
@@ -290,6 +300,41 @@ class WireSink(Executor):
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
         return ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
+
+    async def _execute_page(self, cmd, frame):
+        """A gated `press #N` / `focus #N` / `type #N` on a page row, via CDP.
+
+        The row is re-read from the brain's turn table (the element dict on
+        the command carries source=page + its frame box); the action itself
+        goes to the DevTools client, then the lane settles. Any browser
+        refusal becomes a plain command error (nothing was posted beyond
+        what the error says)."""
+        s = self.s
+        browser = getattr(s, "browser_client", None)
+        if browser is None:
+            return ExecResult(cmd, error="browser lane is off")
+        el = cmd.args.get("element") or {}
+        action = {"el_press": "press", "el_focus": "focus", "el_type": "type"}.get(cmd.verb)
+        if action is None:
+            return ExecResult(cmd, error=f"browser lane cannot run {cmd.verb}")
+        if s.guard_tripped():
+            return ExecResult(cmd, error="capture stopped")
+        if self.killswitch.stopped or s.stopping:
+            return ExecResult(cmd, error="stopped")
+        try:
+            await browser.act(
+                action,
+                el,
+                text=cmd.args.get("text"),
+                should_stop=lambda: self.killswitch.stopped or s.stopping or s.guard_tripped(),
+            )
+        except Exception as exc:
+            return ExecResult(cmd, error=f"browser lane: {exc}"[:300])
+        acked = s.clock.now()
+        if cmd.verb in MUTATING:
+            s.acted.append((acked, cmd.verb, cmd.raw))
+            s.action_times.append(dict(line=cmd.raw, frame_t=frame.t, decided_t=acked, posted_t=acked, acked_t=acked))
+        return ExecResult(cmd, posted_t=acked)
 
 
 # Client refusals the planner can work around. Nothing was posted for any of

@@ -30,6 +30,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..act.browser import get_client as _browser_client
 from ..redact import error_text, redact
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
@@ -276,6 +277,12 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
+        # Browser lane (#135): None unless cfg.browser_lane names a loopback
+        # DevTools port. The client is shared by the brain (listing) and the
+        # sink (acting); `viewport` is the verified frame box for mapping.
+        self.browser_client = _browser_client(getattr(cfg, "browser_lane", "") or "")
+        if self.browser_client is not None:
+            self.browser_client.viewport = getattr(cfg, "browser_viewport", "") or ""
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
         # the user's Memory: kept only while memory is on (memory.set with
@@ -792,6 +799,7 @@ class Session:
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
+            browser=self.browser_client if not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             config=BrainConfig(
