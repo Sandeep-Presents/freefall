@@ -114,7 +114,7 @@ ships: the client is built with `--remap-path-prefix` for the checkout and
 the cargo home, pip installs with `--no-compile`, `direct_url.json` and the
 `Scripts\` launchers are removed, byte-code is compiled once with
 `python -B -m compileall -f -s <stage> -p brain\python --invalidation-mode unchecked-hash`,
-the brain runs with `-B`, and the build fails if any staged file still names
+the brain runs with `-I -B`, and the build fails if any staged file still names
 the checkout, the stage folder or the cargo home. It builds a file; it does
 not sign, upload or publish. The `windows-msi` CI job runs it when the
 `FREEFALL_PY_URL` and `FREEFALL_PY_SHA256` repository variables are set.
