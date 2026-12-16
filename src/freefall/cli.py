@@ -1157,7 +1157,24 @@ def cmd_replay(args) -> int:
 
 
 # ----------------------------------------------------------------------- bench
+def _bench_provider(spec: str, cfg: Config, count: int) -> bool:
+    all_ok = True
+    for _ in range(count):
+        ok, message = asyncio.run(_ping(spec, cfg))
+        print(f"{spec}: {message}")
+        all_ok = all_ok and ok
+    return all_ok
+
+
 def cmd_bench(args) -> int:
+    if args.target == "provider":
+        if not args.provider:
+            print("bench provider requires --provider VENDOR:MODEL", file=sys.stderr)
+            return 2
+        if args.provider_n <= 0:
+            print("--provider-n must be positive", file=sys.stderr)
+            return 2
+        return 0 if _bench_provider(args.provider, _config_from_args(args), args.provider_n) else 1
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
@@ -1196,9 +1213,7 @@ def cmd_bench(args) -> int:
         f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB"
     )
     if args.provider:
-        for _ in range(args.provider_n):
-            _, message = asyncio.run(_ping(args.provider, cfg))
-            print(f"{args.provider}: {message}")
+        _bench_provider(args.provider, cfg, args.provider_n)
     return 0
 
 
@@ -1319,11 +1334,11 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture, provider or Live mode latency")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "provider", "live"])
     b.add_argument("-n", type=int, default=10)
-    b.add_argument("--provider", help="also ping this provider")
+    b.add_argument("--provider", help="ping this provider (required for bench provider)")
     b.add_argument("--provider-n", type=int, default=3)
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
     lb.add_argument("--runs", type=int, default=10)
