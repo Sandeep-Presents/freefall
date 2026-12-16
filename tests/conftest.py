@@ -55,10 +55,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_elements.py::test_stale_element_result_replans_on_a_newer_frame": TMP_PATH,
     "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
     # tests/test_instant.py
-    "tests/test_instant.py::test_again_repeats_the_last_scroll_and_click_uses_the_pointer": LOOPBACK,
-    "tests/test_instant.py::test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network": LOOPBACK,
-    "tests/test_instant.py::test_instant_runs_through_gate_and_mode": LOOPBACK,
-    "tests/test_instant.py::test_spoken_click_lands_at_the_pointer_from_push_to_talk": LOOPBACK,
     # tests/test_safety_tasks_capture.py
     "tests/test_safety_tasks_capture.py::test_run_logs_are_owner_only": POSIX_MODES,
     # tests/test_windows_control.py
