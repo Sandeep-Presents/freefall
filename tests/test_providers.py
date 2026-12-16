@@ -120,7 +120,7 @@ def test_deepseek_stream(mock, monkeypatch):
         lambda r: sse(
             [
                 {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
-                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}, "finish_reason": "stop"}]},
                 {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
             ]
         )
@@ -135,6 +135,28 @@ def test_deepseek_stream(mock, monkeypatch):
     assert body["thinking"] == {"type": "disabled"}
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+
+@pytest.mark.parametrize(
+    "reason, fragment",
+    [("insufficient_system_resource", "click 40 5"), ("aborted", "done")],
+)
+def test_deepseek_interruption_does_not_flush_the_last_line(mock, monkeypatch, reason, fragment):
+    from test_brain import make
+
+    events = [
+        {"choices": [{"delta": {"content": fragment}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": reason}]},
+    ]
+    mock(lambda r: sse(events))
+    brain, _, backend, _ = make("", max_turns=1)
+    brain.provider = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+
+    result = asyncio.run(brain.run("test"))
+
+    assert result.status == "error"
+    assert reason in result.error
+    assert result.commands == 0 and not backend.posted
 
 
 def test_deepseek_needs_its_key(mock, monkeypatch):

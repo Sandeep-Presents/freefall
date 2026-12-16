@@ -106,6 +106,10 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact(msg)[:200]}")
             for choice in ev.get("choices") or []:
+                # A normal end of stream flushes the planner's unfinished last line.
+                reason = choice.get("finish_reason")
+                if self.vendor == "deepseek" and reason in ("insufficient_system_resource", "aborted"):
+                    raise ProviderError(f"DeepSeek generation interrupted ({reason})")
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()
