@@ -42,11 +42,26 @@ public enum Disclosure {
     }
 
     /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
+    /// that passes the request on, "OpenRouter (Google model)". With a custom
+    /// endpoint (`via`), the gateway's host is named too: "Anthropic via
+    /// gateway.example.com" — the screen, the voice and the key go there.
+    public static func plannerName(provider: String, model: String?, via host: String? = nil) -> String? {
         guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
-        return "\(company) (\(routed) model)"
+        var name = company
+        if let model, let routed = modelCompany(model), routed != company {
+            name = "\(company) (\(routed) model)"
+        }
+        if let host { name += " via \(host)" }
+        return name
+    }
+
+    /// The host of a custom base URL, as the disclosure names it; nil when it
+    /// stays on this Mac (loopback, e.g. a local proxy) or cannot be read.
+    /// `api.example.com:8443/v1` -> "api.example.com".
+    public static func gatewayHost(_ baseURL: String?) -> String? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              let host = URL(string: raw)?.host, !host.isEmpty else { return nil }
+        return isLoopback(host: host) ? nil : host
     }
 
     /// Who receives data while Freefall runs: the planner's company (with the
@@ -55,15 +70,19 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
+    /// `customBaseURL`: where the planner's provider sends instead of the
+    /// company's own API (a gateway or proxy). A loopback address keeps the
+    /// company name alone; any other host is named after it.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, customBaseURL: String? = nil,
+                                  voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
+        add(plannerName(provider: provider, model: model, via: gatewayHost(customBaseURL)))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
@@ -148,9 +167,10 @@ public enum Disclosure {
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
+                                      customBaseURL: String? = nil) -> String? {
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
-        return plannerName(provider: provider, model: model)
+        return plannerName(provider: provider, model: model, via: gatewayHost(customBaseURL))
     }
 
     /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
@@ -171,10 +191,11 @@ public enum Disclosure {
     /// the Demo model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
+                                openAIKey: Bool, localBaseURL: String? = nil, customBaseURL: String? = nil,
+                                voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
+                                        openAIKey: openAIKey, localBaseURL: localBaseURL,
+                                        customBaseURL: customBaseURL, voiceLocal: voiceLocal),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 

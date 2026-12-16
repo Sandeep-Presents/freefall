@@ -273,4 +273,27 @@ import Testing
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
     }
+
+    @Test func customEndpointNamesTheGatewayInTheDisclosure() {
+        // A remote gateway is named after the company, so the user knows where
+        // the key, the screen and the voice really go.
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false,
+                                       customBaseURL: "https://gateway.example.net/v1")
+            == ["Anthropic via gateway.example.net"])
+        // A local proxy keeps the company name alone: nothing new leaves the Mac.
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false,
+                                       customBaseURL: "http://127.0.0.1:4146/v1") == ["Anthropic"])
+        // A router keeps the routed model and gains the gateway.
+        #expect(Disclosure.recipients(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite", liveProvider: nil,
+                                       openAIKey: false, customBaseURL: "https://gw.example.com/api/v1")
+            == ["OpenRouter (Google model) via gw.example.com"])
+        #expect(Disclosure.gatewayHost("https://gateway.example.net/v1") == "gateway.example.net")
+        #expect(Disclosure.gatewayHost("http://localhost:8000/v1") == nil)  // this Mac
+        #expect(Disclosure.gatewayHost("http://[::1]:9000/v1") == nil)  // this Mac
+        #expect(Disclosure.gatewayHost("  ") == nil)
+        #expect(Disclosure.gatewayHost(nil) == nil)
+        // Per-app notes name the gateway the same way.
+        #expect(Disclosure.notesRecipient(provider: "Anthropic", model: nil, localBaseURL: nil,
+                                          customBaseURL: "https://gw.example.com/v1") == "Anthropic via gw.example.com")
+    }
 }
