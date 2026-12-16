@@ -508,3 +508,34 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+@pytest.mark.parametrize(
+    "request_text, expected_line, refusal, expected_err",
+    [
+        ("open Nonexistent App", 'open "Nonexistent"', "open_not_found", "no app or folder"),
+        ("open example.com", 'open "https://example.com"', "open_not_found", "no app or folder"),
+        ("open YouTube", 'open "YouTube"', "off_target_app", "only acts in its target app"),
+    ],
+)
+def test_open_refusals_stay_instant_and_never_call_planner(
+    monkeypatch, request_text, expected_line, refusal, expected_err
+):
+    as_brain_host(monkeypatch, "macos")
+    net = NoNetwork(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    async def run():
+        async with client("background", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text=request_text)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == expected_line
+            await ack(ws, c, ok=False, error=refusal)
+            err = await until(ws, "error", code="instant")
+            assert expected_err in err["message"]
+            await until(ws, "computer.label.updated", label="Listening")
+            await asyncio.wait_for(s.job, 3)
+            assert s.stopped
+
+    asyncio.run(run())
+    assert net.calls == []
