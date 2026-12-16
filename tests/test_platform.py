@@ -142,3 +142,15 @@ def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
 
     lines = asyncio.run(run())
     assert lines == ["press control+="], lines
+
+
+def test_linux_doctor_permission_rows_need_no_macos_fixes(monkeypatch):
+    from freefall import cli
+
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    rows = cli._perm_checks()
+    names = [name for name, _status, _why in rows]
+    assert names == ["Screen capture", "Input injection", "Microphone"]
+    assert all("Quartz" not in name for name in names)
+    assert all(status not in {"MISSING", "DENIED"} for _name, status, _why in rows)
+    assert any("portal" in why.lower() or "wayland" in why.lower() or "x11" in why.lower() for _n, _s, why in rows)

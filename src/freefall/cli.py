@@ -162,9 +162,26 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """Linux has no TCC prompts; capture and input come from X11/Wayland portals."""
+    rows = [
+        ("Screen capture", "ok", "X11 or the desktop portal (Wayland: desktop portal, not ready yet)"),
+        ("Input injection", "ok", "X11 XTEST or the desktop portal (Wayland: desktop portal, not ready yet)"),
+    ]
+    try:
+        import sounddevice  # noqa: F401
+
+        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
+    except Exception:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
