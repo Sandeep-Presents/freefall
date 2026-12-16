@@ -72,10 +72,12 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
+        # Capture the real listen before monkeypatching it.
+        real_listen = server.listen
 
         @asynccontextmanager
         async def capture_port(*args, **kwargs):
-            async with server.listen(*args, **kwargs) as listener:
+            async with real_listen(*args, **kwargs) as listener:
                 ready.set_result(listener.sockets[0].getsockname()[1])
                 yield listener
 
