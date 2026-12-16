@@ -341,6 +341,16 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+| `acp:<name>` | an agent you installed and signed in to that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), no API key: named in your user config (below). Freefall offers it no files, terminal or MCP servers, and stops the step if it starts any tool or asks for anything |
+
+To plan with an ACP agent, add it to `~/.config/freefall/config.toml` with the absolute path of its executable and the flag that starts its ACP mode, then pick it with `--provider acp:<name>`. `freefall doctor` says whether it is ready.
+
+```toml
+[acp_agents]
+myagent = ["/absolute/path/to/agent", "<its ACP flag>"]
+```
+
+Freefall checks the executable like the Codex CLI (absolute path, owned by you or root, no folder others can write to), runs it with a trimmed environment (no API keys) in an empty folder, and never reads its sign-in. Each planning turn is one new ACP session with one prompt: the newest frame inline, the instructions and the task. Afterwards Freefall closes the session and, if the agent supports `session/delete`, deletes it, so the agent's session list keeps no copy of the screenshot. The agent's reply text goes through the same parser, safety gate and mode as every other model. The agent must accept images. A `./freefall.toml` in a project cannot add agents.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
@@ -442,7 +452,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+With `acp:<name>`, "your model" is that agent: it passes what it gets to its own model provider, under its own account. A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
 ## Safety
 

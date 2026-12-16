@@ -437,11 +437,19 @@ def _kill_leftovers() -> None:
 
 
 class ProcessTransport(Transport):
-    """Runs the Codex CLI as a child process and speaks JSON-RPC on its stdio."""
+    """Runs the Codex CLI (or another agent CLI: `label` names it in errors) as a
+    child process and speaks JSON-RPC on its stdio."""
 
-    def __init__(self, argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        argv: list[str],
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        label: str = "the Codex CLI",
+    ):
         self.argv, self.cwd = argv, cwd
         self.env = child_env(argv[0]) if env is None else env
+        self.label = label
         self.proc: asyncio.subprocess.Process | None = None
         self._err: deque[str] = deque(maxlen=20)
         self._err_task: asyncio.Task | None = None
@@ -458,7 +466,7 @@ class ProcessTransport(Transport):
                 limit=32 * 1024 * 1024,
             )
         except OSError as exc:
-            raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc
+            raise ProviderError(f"could not start {self.label} ({exc.strerror or exc})") from exc
         _LIVE_PIDS.add(self.proc.pid)
         self._err_task = asyncio.create_task(self._drain_stderr())
 
@@ -472,12 +480,12 @@ class ProcessTransport(Transport):
 
     async def send(self, msg: dict) -> None:
         if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
-            raise ProviderError("the Codex CLI is not running")
+            raise ProviderError(f"{self.label} is not running")
         self.proc.stdin.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
         try:
             await self.proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
-            raise ProviderError("the Codex CLI closed its input") from exc
+            raise ProviderError(f"{self.label} closed its input") from exc
 
     async def recv(self) -> dict | None:
         assert self.proc and self.proc.stdout
