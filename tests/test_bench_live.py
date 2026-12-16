@@ -285,31 +285,37 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
     assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
 
 
-def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--runs", "0"),
+        ("--runs", "-1"),
+        ("--clients", "headless,app"),
+        ("--clients", " , "),
+        ("--modes", "live,planer"),
+        ("--modes", " , "),
+    ],
+)
+def test_bench_rejects_invalid_trials_before_setup(tmp_path, capsys, flag, value):
     from freefall.cli import build_parser
 
-    monkeypatch.setattr(bench_live, "__file__", str(tmp_path / "src/freefall/bench_live.py"))
-    (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
-    (tmp_path / "app/build/freefall-client").touch()
-    monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
-
-    class FakeBench(bench_live.Bench):
-        async def start_brain(self):
-            raise AssertionError("started a brain for a bad --clients")
-
-    monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    out = tmp_path / "results"
     args = build_parser().parse_args(
         [
             "bench",
             "live",
-            "--wav",
-            "x.wav",
-            "--out-dir",
+            "--freefall",
             str(tmp_path),
-            "--planner",
-            "fake:other",
-            "--clients",
-            "headless,app",
+            "--fixture",
+            str(tmp_path),
+            "--out-dir",
+            str(out),
+            "--wav",
+            str(tmp_path / "unused.wav"),
+            flag,
+            value,
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+    assert flag in capsys.readouterr().out
+    assert not out.exists()

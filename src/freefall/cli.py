@@ -1301,7 +1301,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
-    lb.add_argument("--runs", type=int, default=10)
+    lb.add_argument("--runs", type=int, default=10, help="runs per mode and client (minimum 1, default 10)")
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
     lb.add_argument(
         "--clients",

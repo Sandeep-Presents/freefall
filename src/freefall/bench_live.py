@@ -623,7 +623,20 @@ async def bench_live(args, cfg: Config) -> int:
         if not p.exists():
             print(f"missing {p}: build with `FREEFALL_CONFIG=debug app/scripts/bundle.sh`")
             return 2
+    if args.runs < 1:
+        print("--runs must be at least 1")
+        return 2
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if not modes:
+        print("--modes requires at least one mode (live, planner)")
+        return 2
+    if unknown := [m for m in modes if m not in ("live", "planner")]:
+        print(f"unknown mode {unknown[0]!r} for --modes (live, planner)")
+        return 2
     clients = [c.strip() for c in getattr(args, "clients", "headless").split(",") if c.strip()]
+    if not clients:
+        print(f"--clients requires at least one client ({', '.join(CLIENTS)})")
+        return 2
     if unknown := [c for c in clients if c not in CLIENTS]:
         print(f"unknown client {unknown[0]!r} for --clients ({', '.join(CLIENTS)})")
         return 2
@@ -645,7 +658,6 @@ async def bench_live(args, cfg: Config) -> int:
     bench.planner_scripts = await bench.calibrate() if args.planner.startswith("fake:fixture") else []
     await bench.start_brain()
     results: list[RunResult] = []
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     tripped = None
     try:
         for i in range(1, args.runs + 1):
