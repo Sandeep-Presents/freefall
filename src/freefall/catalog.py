@@ -1,5 +1,5 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
-can drive Freefall: they take images and call tools.
+"""Live model catalogs (OpenRouter, OrcaRouter, Vercel AI Gateway) filtered to
+models that can drive Freefall: they take images and call tools.
 
 The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
@@ -20,7 +20,7 @@ import json
 import os
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -29,7 +29,7 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "orcarouter", "vercel")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "freefall-catalog/1"
@@ -52,6 +52,19 @@ class Model:
 
     def drives_freefall(self) -> bool:
         return self.vision and self.tools
+
+
+# Verified seeds let a fresh install start when a vendor's catalog endpoint is
+# slow or unavailable. Live discovery stays authoritative when it succeeds.
+SEED_MODELS: dict[str, list[Model]] = {
+    "orcarouter": [
+        Model("openai/gpt-5.5", "GPT-5.5", True, True),
+        Model("anthropic/claude-opus-4.8", "Claude Opus 4.8", True, True),
+        Model("google/gemini-3.5-flash", "Gemini 3.5 Flash", True, True),
+        Model("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", False, True),
+        Model("orcarouter/auto", "OrcaRouter Auto", True, True),
+    ],
+}
 
 
 @dataclass
@@ -86,6 +99,41 @@ def _openrouter(entry: dict[str, Any]) -> Model | None:
     )
 
 
+def _orcarouter(entry: dict[str, Any]) -> Model | None:
+    arch = entry.get("architecture") if isinstance(entry.get("architecture"), dict) else {}
+    mods = entry.get("modalities") if isinstance(entry.get("modalities"), dict) else {}
+    outputs = arch.get("output_modalities") or mods.get("output") or ["text"]
+    if "text" not in outputs:
+        return None
+    inputs = arch.get("input_modalities") or mods.get("input") or []
+    params = entry.get("supported_parameters") if isinstance(entry.get("supported_parameters"), list) else []
+    tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
+    caps = entry.get("capabilities") if isinstance(entry.get("capabilities"), dict) else {}
+    vision = (
+        "image" in inputs
+        or "vision" in tags
+        or entry.get("vision") is True
+        or caps.get("vision") is True
+        or caps.get("image_input") is True
+    )
+    tools = (
+        "tools" in params
+        or "tool-use" in tags
+        or "tool_use" in tags
+        or entry.get("tools") is True
+        or caps.get("tools") is True
+        or caps.get("function_calling") is True
+    )
+    context = int(entry.get("context_length") or entry.get("context_window") or entry.get("context") or 0)
+    return Model(
+        id=str(entry["id"]),
+        name=str(entry.get("name") or entry["id"]),
+        vision=vision,
+        tools=tools,
+        context=context,
+    )
+
+
 def _vercel(entry: dict[str, Any]) -> Model | None:
     if entry.get("type", "language") != "language":
         return None
@@ -102,7 +150,11 @@ def _vercel(entry: dict[str, Any]) -> Model | None:
     )
 
 
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {
+    "openrouter": _openrouter,
+    "orcarouter": _orcarouter,
+    "vercel": _vercel,
+}
 
 
 def parse(vendor: str, body: Any) -> list[Model]:
@@ -241,11 +293,15 @@ def load(
             models = parse(vendor, fetch(url, transport))
         except (CatalogError, httpx.HTTPError) as exc:
             reason = str(exc) if isinstance(exc, CatalogError) else type(exc).__name__
-            if not cached:
+            if cached:
+                cat = Catalog(vendor, cached[1], cached[0], f"stale cache (network failed: {reason})")
+            elif vendor in SEED_MODELS:
+                seed = [replace(m) for m in SEED_MODELS[vendor]]
+                cat = Catalog(vendor, seed, t, f"verified seed (network failed: {reason})")
+            else:
                 raise CatalogError(
                     f"could not fetch the {vendor} catalog ({reason}) and there is no cached copy"
                 ) from None
-            cat = Catalog(vendor, cached[1], cached[0], f"stale cache (network failed: {reason})")
         else:
             cat = Catalog(vendor, models, t, "network")
             try:
