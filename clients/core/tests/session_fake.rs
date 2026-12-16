@@ -390,6 +390,30 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 }
 
 #[test]
+fn guide_accepts_v1_ink_without_claiming_an_overlay_or_posting_input() {
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "circle 40 18 12", "mode": "guide"},
+            {"cmd_id": "c2", "line": "arrow 10 80 40 18", "mode": "guide"},
+            {"cmd_id": "c3", "line": "highlight 4 10 80 16", "mode": "guide"},
+            {"cmd_id": "c4", "line": "clear", "mode": "guide"},
+            {"cmd_id": "c5", "line": "click 40 18", "mode": "guide"},
+        ]),
+    );
+    assert_eq!(r.len(), 5);
+    for res in &r[..4] {
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(res["observed"]["via"], "noop");
+    }
+    assert_eq!(r[4]["error"], "bad_command: guide mode never acts");
+    assert!(h.posted.borrow().is_empty());
+    assert!(h.acted.borrow().is_empty());
+}
+
+#[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
     use freefall_client_core::backend::{Capture, Frame};
     use freefall_client_core::privacy::{CapturePlan, WindowInfo};
