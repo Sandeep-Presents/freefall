@@ -199,17 +199,34 @@
         "steps": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/RoutineStep"}}
       }
     },
+    "RoutineSchedule": {
+      "description": "When a saved routine runs on its own (#140). The client stores schedules with its routines and sends them in routines.set; the brain validates them against the catalog, starts due runs (first run always Dry-run), and reports missed ones. Times are the Mac's local wall clock; days use Python weekday numbers (Monday 0, Sunday 6).",
+      "type": "object", "required": ["routine", "time", "days"], "additionalProperties": false,
+      "properties": {
+        "routine": {"type": "string", "minLength": 1, "maxLength": 80},
+        "time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "days": {"type": "array", "minItems": 1, "maxItems": 7, "items": {"type": "integer", "minimum": 0, "maximum": 6}},
+        "paused": {"type": "boolean"},
+        "first_run_dry_run": {"type": "boolean", "description": "True until the first scheduled run has been approved and completed. The app clears it; the brain never does."}
+      },
+      "examples": [
+        {"routine": "weekly report", "time": "09:00", "days": [0]},
+        {"routine": "weekly report", "time": "09:00", "days": [0, 1, 2, 3, 4], "paused": true, "first_run_dry_run": false}
+      ]
+    },
     "RoutinesSet": {
       "x-events": ["routines.set"], "x-direction": "client-to-brain",
-      "description": "Opt-in only. Replace this session's in-memory routines after session.created advertises support. An empty list clears them. This message never starts a task.",
+      "description": "Opt-in only. Replace this session's in-memory routines (and their schedules, #140) after session.created advertises support. An empty list clears them. This message never starts a task; due schedules start runs in the brain.",
       "type": "object", "required": ["routines"], "additionalProperties": false,
       "properties": {
         "routines": {"type": "array", "maxItems": 32, "items": {
           "type": "object", "required": ["name", "plan"], "additionalProperties": false,
           "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 80}, "plan": {"$ref": "#/$defs/RoutinePlan"}}
-        }}
+        }},
+        "schedules": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/RoutineSchedule"},
+                      "description": "Optional. One schedule per routine, validated against this message's catalog; a schedule for an unknown routine refuses the whole message."}
       },
-      "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}]
+      "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}], "schedules": [{"routine": "weekly report", "time": "09:00", "days": [0]}]}]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",
@@ -474,7 +491,7 @@
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
-        "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
+        "origin": {"enum": ["user", "model", "scheduled"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; scheduled: a routine the scheduler found due (#140). Re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
     },
