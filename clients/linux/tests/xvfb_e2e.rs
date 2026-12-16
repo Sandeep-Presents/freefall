@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
+use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CaptureScope, ProcessProbe, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
@@ -26,6 +27,8 @@ use freefall_linux::monitor::ChannelMonitor;
 use freefall_linux::proc::ProcProbe;
 use freefall_linux::x11::{X11, X11Capture, XTestInput, start_monitor};
 use serde_json::Value;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::ConnectionExt as _;
 
 fn enabled() -> bool {
     if std::env::var("FREEFALL_LINUX_E2E").as_deref() == Ok("1") {
@@ -61,6 +64,27 @@ fn binding(var: &str) -> TargetBinding {
 
 fn is_red(p: &[u8]) -> bool {
     p[0] > 150 && p[1] < 100 && p[2] < 100
+}
+
+fn key_down(key: &str) -> bool {
+    let sym = freefall_linux::keysyms::keysym(key).unwrap();
+    let (conn, _) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let setup = conn.setup();
+    let min = setup.min_keycode;
+    let map = conn
+        .get_keyboard_mapping(min, setup.max_keycode - min + 1)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let per = map.keysyms_per_keycode.max(1) as usize;
+    let code = map
+        .keysyms
+        .chunks(per)
+        .position(|chunk| chunk.first() == Some(&sym))
+        .map(|i| min + i as u8)
+        .expect("key in the keyboard map");
+    let keys = conn.query_keymap().unwrap().reply().unwrap().keys;
+    keys[(code / 8) as usize] & (1 << (code % 8)) != 0
 }
 
 #[test]
@@ -236,4 +260,57 @@ fn xvfb_end_to_end() {
         assert!(out[0].starts_with("session "), "{out:?}");
         assert!(!out.iter().any(|l| l.contains("timed out")), "{out:?}");
     }
+
+    // 8. Drive input: keys and buttons the agent holds are tracked, excluded
+    //    from the user-modifier guard, and released on a stop.
+    assert!(xtest.held().is_empty());
+    let ctrl = [PlannedEvent::KeyDown { key: "ctrl".into() }];
+    xtest.post(&ctrl, Mode::Drive, None).unwrap();
+    let a = [
+        PlannedEvent::KeyDown { key: "a".into() },
+        PlannedEvent::KeyUp { key: "a".into() },
+    ];
+    // The agent's own held Ctrl must not trip the user-modifier guard.
+    xtest.post(&a, Mode::Drive, None).unwrap();
+    assert_eq!(xtest.held(), ["ctrl"]);
+    assert_eq!(xtest.release_all().unwrap(), ["ctrl"]);
+    assert!(xtest.held().is_empty());
+    xtest.post(&a, Mode::Drive, None).unwrap();
+
+    // A held Shift survives shifted Unicode typing.
+    xtest
+        .post(&[PlannedEvent::KeyDown { key: "shift".into() }], Mode::Drive, None)
+        .unwrap();
+    xtest
+        .post(&[PlannedEvent::Unicode { text: "A".into() }], Mode::Drive, None)
+        .unwrap();
+    assert!(key_down("shift"), "the held Shift is still down after typing A");
+    assert_eq!(xtest.held(), ["shift"]);
+    assert_eq!(xtest.release_all().unwrap(), ["shift"]);
+    assert!(!key_down("shift"));
+
+    xtest
+        .post(&[PlannedEvent::MouseMove { x: 200.0, y: 150.0 }], Mode::Drive, None)
+        .unwrap();
+    xtest
+        .post(&[PlannedEvent::MouseDown { button: Button::Left }], Mode::Drive, None)
+        .unwrap();
+    assert_eq!(xtest.held(), ["mouse_left"]);
+    xtest
+        .post(&[PlannedEvent::MouseMove { x: 600.0, y: 400.0 }], Mode::Drive, None)
+        .unwrap();
+    assert_eq!(xtest.let_go().unwrap(), ["mouse_left"]);
+    assert!(xtest.held().is_empty());
+    assert_eq!(x.pointer().unwrap(), (200, 150), "let go moves a held button back");
+
+    // A later hold with no move uses the real pointer position.
+    xtest
+        .post(&[PlannedEvent::MouseDown { button: Button::Left }], Mode::Drive, None)
+        .unwrap();
+    assert_eq!(xtest.let_go().unwrap(), ["mouse_left"]);
+    assert_eq!(
+        x.pointer().unwrap(),
+        (200, 150),
+        "let go reuses the real pointer position"
+    );
 }
