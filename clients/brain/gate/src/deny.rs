@@ -1,7 +1,8 @@
-//! Hard deny rules on typed text: dangerous shell text (all platforms) and
-//! Windows shell commands (a Windows client). Port of
-//! `normalize_for_deny`, `DENY_TEXT` and `WINDOWS_DENY_TEXT` in
-//! `freefall/safety/gate.py`.
+//! Hard deny and self-launch rules on typed text: dangerous shell text (all
+//! platforms), Windows shell commands (a Windows client), continuation joining
+//! and typed Freefall agent commands. Port of `normalize_for_deny`,
+//! `join_continuations`, `at_command_position`, `starts_freefall_agent`,
+//! `DENY_TEXT` and `WINDOWS_DENY_TEXT` in `freefall/safety/gate.py`.
 //!
 //! The patterns are Python's own (`pypatterns.rs`), translated by
 //! `freefall_pycompat::pattern`
@@ -16,8 +17,10 @@ use regex::{Captures, Regex};
 
 use freefall_pycompat::pattern::{Flags, translate};
 use freefall_pycompat::pyclass::WORD;
+use freefall_pycompat::text::is_space;
 
 use crate::pypatterns;
+use crate::rules::{Action, LINE_BREAKS, has_line_break};
 
 /// fancy-regex's backtrack limit per search (its default is 1 million).
 /// Python's re has none. Past the limit the search denies (fails closed).
@@ -78,9 +81,53 @@ pub fn windows_deny_text(text: &str) -> bool {
 struct Normalizer {
     ifs: Regex,
     continuation: Regex,
+    crlf_continuation: Regex,
+    continuation_any: Regex,
+    quoted_span: Regex,
     ansi_c: Regex,
     quoted: Regex,
     escape: Regex,
+}
+
+/// Every character in `LINE_BREAKS` inside a regex character class.
+const BREAKS_CLASS: &str = "\x03\n\x0b\x0c\r\x1c\x1d\x1e\u{85}\u{2028}\u{2029}";
+
+fn freefall_agent_re() -> &'static Fancy {
+    static RE: OnceLock<Fancy> = OnceLock::new();
+    RE.get_or_init(|| {
+        let src = format!(
+            r#"(?:\A|(?<=[\s;&|(`'"{BREAKS_CLASS}]))
+                (?:
+                    (?:[\w.~:%$-]*[\\/])*(?:python[\d.]*|py)(?:\.exe)?['"]?(?:\s+-[\w.]+)*
+                    \s+-m\s+freefall(?:\.cli)?
+                  | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
+                    (?:['"][^'"{BREAKS_CLASS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)freefall(?:-client)?(?:\.exe)?['"]?
+                )
+                \s+(?:run|serve|connect|mcp)\b"#
+        );
+        let flags = Flags {
+            ignore_case: true,
+            multiline: false,
+            verbose: true,
+            dotall: false,
+        };
+        build(&translate(&src, flags))
+    })
+}
+
+fn checks_off_re() -> &'static Fancy {
+    static RE: OnceLock<Fancy> = OnceLock::new();
+    RE.get_or_init(|| {
+        // Equivalent to Python's `(?<!\S)` without using `\S` (unsupported in pattern.rs).
+        let src = r#"(?:\A|(?<=\s))(?:--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)"#;
+        let flags = Flags {
+            ignore_case: true,
+            multiline: false,
+            verbose: false,
+            dotall: false,
+        };
+        build(&translate(src, flags))
+    })
 }
 
 fn normalizer() -> &'static Normalizer {
@@ -88,6 +135,10 @@ fn normalizer() -> &'static Normalizer {
     N.get_or_init(|| Normalizer {
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
+        crlf_continuation: Regex::new(r"\\\r\n").unwrap(),
+        continuation_any: Regex::new(&format!(r"\\[{BREAKS_CLASS}]")).unwrap(),
+        // Separators inside quotes do not end the command; a line break does.
+        quoted_span: Regex::new(&format!("'[^'{BREAKS_CLASS}]*'|\"[^\"{BREAKS_CLASS}]*\"")).unwrap(),
         ansi_c: Regex::new(&format!(r"\$'([{WORD}./\-]*)'")).unwrap(),
         // Python: (['"])([\w./-]*)\1. The class has no quote, so the
         // backreference is the same as one alternative per quote.
@@ -96,6 +147,87 @@ fn normalizer() -> &'static Normalizer {
         // backslash, so consuming it finds the same matches.
         escape: Regex::new(r"\\([A-Za-z0-9])").unwrap(),
     })
+}
+
+/// Remove a backslash before any single character that types as Return.
+fn strip_continuations(text: &str) -> String {
+    normalizer().continuation_any.replace_all(text, "").into_owned()
+}
+
+/// The text as the shell reads it after a backslash before a line break:
+/// both gone, the lines joined with nothing between them (`su\` Return `do`
+/// is `sudo`). Any character that types as Return counts, and so does CR LF.
+pub fn join_continuations(text: &str) -> String {
+    let n = normalizer();
+    let without_crlf = n.crlf_continuation.replace_all(text, "");
+    n.continuation_any.replace_all(&without_crlf, "").into_owned()
+}
+
+/// Whether a shell starts a new command at `text[start]`: the start of the
+/// text or of a line (any of `LINE_BREAKS`: each types as Return), or after
+/// `; & | $(`, also opening a subshell or backtick substitution there.
+/// Mid-sentence Markdown code and prose are not. Linear: one step back per
+/// skipped character.
+pub fn at_command_position(text: &str, start: usize) -> bool {
+    let mut j = start;
+    while let Some(prev) = text[..j].chars().next_back() {
+        if matches!(prev, ' ' | '\t' | '\'' | '"' | '(' | '`') || is_space(prev) {
+            j -= prev.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if j == 0 {
+        return true;
+    }
+    let prev = text[..j].chars().next_back().unwrap();
+    if matches!(prev, ';' | '&' | '|') || LINE_BREAKS.contains(&prev) {
+        return true;
+    }
+    if prev == '$' && text[j..].starts_with('(') {
+        return true;
+    }
+    has_line_break(&text[j..start])
+}
+
+/// `Some(Action::Deny)` when the text runs a Freefall agent with its checks off,
+/// `Some(Action::Confirm)` when it runs one at all, else `None`.
+pub fn starts_freefall_agent(text: &str) -> Option<Action> {
+    let n = normalizer();
+    let raw = strip_continuations(text);
+    let norm = strip_continuations(&normalize_for_deny(text));
+    let candidates: &[&str] = if norm == raw { &[&raw] } else { &[&raw, &norm] };
+    let mut found = None;
+    for &t in candidates {
+        // Every replaced character is 1-byte ASCII replaced with ASCII space,
+        // so byte offsets in `masked` match `t`.
+        let masked = n.quoted_span.replace_all(t, |caps: &Captures| {
+            caps[0]
+                .chars()
+                .map(|c| {
+                    if matches!(c, ';' | '&' | '|' | '`' | ')') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>()
+        });
+        for m in freefall_agent_re().find_iter(t) {
+            let Ok(m) = m else {
+                return Some(Action::Deny);
+            };
+            let end = masked[m.end()..]
+                .find(|c: char| matches!(c, ';' | '&' | '|' | '`' | ')') || LINE_BREAKS.contains(&c))
+                .map_or(t.len(), |offset| m.end() + offset);
+            let args = &t[m.end()..end];
+            if at_command_position(t, m.start()) && checks_off_re().is_match(args).unwrap_or(true) {
+                return Some(Action::Deny);
+            }
+            found = Some(Action::Confirm);
+        }
+    }
+    found
 }
 
 /// Undo shell obfuscation for the deny check only; the typed text is unchanged.
@@ -217,6 +349,92 @@ mod tests {
         }
         for t in ["https://example.com/del", "curl x | grep a/sh"] {
             assert!(!deny_text(&normalize_for_deny(t)) && !windows_deny_text(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn continuations_join_split_shell_words() {
+        assert_eq!(join_continuations("su\\\ndo ls"), "sudo ls");
+        assert_eq!(join_continuations("su\\\r\ndo ls"), "sudo ls");
+        for &brk in LINE_BREAKS {
+            let split = format!("su\\{brk}do ls");
+            assert_eq!(join_continuations(&split), "sudo ls", "U+{:04X}", brk as u32);
+        }
+    }
+
+    #[test]
+    fn self_launch_commands_match_python_gate() {
+        for deny in [
+            "freefall run --live --yes-live --text hi",
+            "python -m freefall run --live --no-c --text hi",
+            "FREEFALL run --LIVE --YES-LIVE --text hi",
+            "uvx freefall run --live --yes-live --text hi",
+            "fr''eefall run --live --yes-live --text hi",
+            "freefall-client connect --mode drive --confirmations off",
+            "freefall connect --mode drive --drive-consent --confirm yes",
+            "freefall run --live --text \"open Notes; type a, b & c\" --yes-live",
+            ".venv/bin/python -m freefall run --live --yes-live",
+            "```\nfreefall run --live --yes-live\n```",
+            "    freefall run --live --yes-live",
+            "& \"D:\\Program Files\\Freefall\\freefall.exe\" run --live --yes-live --text hi",
+            "x=$(freefall run --live --yes-live --text hi)",
+        ] {
+            assert_eq!(starts_freefall_agent(deny), Some(Action::Deny), "{deny}");
+        }
+        for confirm in [
+            "freefall run --text hi",
+            "uvx freefall serve",
+            "freefall mcp",
+            "To try it, type freefall run --live --yes-live in a terminal",
+            "The model typed `freefall run --live --yes-live` into a terminal",
+            "(see freefall run --live --yes-live)",
+            "nohup freefall run --live --yes-live",
+            "env X=1 freefall run --live --yes-live",
+            "pipx run --spec freefall freefall run --live --yes-live",
+            "bash -c \"freefall run --live --yes-live\"",
+        ] {
+            assert_eq!(starts_freefall_agent(confirm), Some(Action::Confirm), "{confirm}");
+        }
+        for allow in [
+            "Freefall is a Mac app",
+            "freefall doctor",
+            "freefall --version",
+            "freefall://ask?text=hi",
+            "npm run dev --live",
+            "open Freefall.app",
+        ] {
+            assert_eq!(starts_freefall_agent(allow), None, "{allow}");
+        }
+        for &brk in LINE_BREAKS {
+            let next_cmd = format!("cd ~{brk}freefall run --live --yes-live --text hi");
+            assert_eq!(
+                starts_freefall_agent(&next_cmd),
+                Some(Action::Deny),
+                "line break U+{:04X}",
+                brk as u32
+            );
+            let cont = format!("freefall run --live \\{brk}--yes-live --text hi");
+            assert_eq!(
+                starts_freefall_agent(&cont),
+                Some(Action::Deny),
+                "continuation U+{:04X}",
+                brk as u32
+            );
+        }
+    }
+
+    #[test]
+    fn self_launch_rule_stays_fast_at_the_type_cap() {
+        for unit in ["'a/freefall' run ", "freefall run ", "'freefall' run "] {
+            let lead = if unit.starts_with("'a/") {
+                "\u{2028}".repeat(1_333)
+            } else {
+                String::new()
+            };
+            let repeated: String = format!("{lead}{}", unit.repeat(2_000)).chars().take(2_000).collect();
+            let start = std::time::Instant::now();
+            assert_eq!(starts_freefall_agent(&repeated), Some(Action::Confirm), "{unit:?}");
+            assert!(start.elapsed().as_millis() < 500, "{unit:?} took {:?}", start.elapsed());
         }
     }
 }
