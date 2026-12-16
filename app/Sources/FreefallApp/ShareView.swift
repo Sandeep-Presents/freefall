@@ -28,6 +28,11 @@ struct ShareConsent: View {
                     }
                     .labelsHidden().frame(width: 200)
                     .accessibilityLabel("App to share in Private mode")
+                    if WindowPicker.isAvailable {
+                        PickWindowButton(state: state)
+                            .buttonStyle(LinkButton())
+                            .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
+                    }
                 }
                 .padding(.bottom, 6)
                 Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
@@ -48,6 +53,8 @@ struct ShareConsent: View {
             }
         }
         .onAppear { apps = SettingsView.appChoices(state.privateApp) }
+        // A picked window's app may not be in the list built when this opened.
+        .onChange(of: state.privateApp) { _, picked in apps = SettingsView.appChoices(picked) }
     }
 }
 

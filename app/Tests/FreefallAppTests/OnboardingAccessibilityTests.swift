@@ -144,3 +144,28 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+// MARK: - Private mode: pick a window
+
+@MainActor
+@Test func privateModeOffersPickAWindowWithALabelAndHint() async {
+    guard WindowPicker.isAvailable else { return }  // the picker names its window from macOS 15.2
+    let state = onboardingState()
+    #expect(!(await spoken(.share, state)).contains { $0.label == PickWindowButton.label })  // whole screen: no app row
+    state.captureMode = .app
+    let entry = (await spoken(.share, state)).first { $0.label == PickWindowButton.label }
+    #expect(entry?.control == true)
+    #expect(entry?.hint == PickWindowButton.hint)
+}
+
+@MainActor
+@Test func aPickedWindowSharesItsAppInPrivateMode() {
+    let state = onboardingState()
+    #expect(state.captureMode == .screen && state.sharedApp == nil)
+    state.sharePickedApp("")  // nothing picked: nothing changes
+    #expect(state.captureMode == .screen && state.sharedApp == nil)
+    state.sharePickedApp("Notes")
+    #expect(state.captureMode == .app)
+    #expect(state.privateApp == "Notes" && state.sharedApp == "Notes")
+    #expect(SettingsView.appChoices(state.privateApp).contains("Notes"))  // the list shows the pick
+}

@@ -81,6 +81,8 @@ struct OnboardingView: View {
             state.testVoice?.stop()
         }
         .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        // A picked window's app may not be in the list built when this opened.
+        .onChange(of: state.privateApp) { _, picked in apps = SettingsView.appChoices(picked) }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
@@ -369,6 +371,11 @@ struct OnboardingView: View {
                 }
             }
             .obControl("App to share in Private mode", hint: "Only this app's windows are sent. The rest is blacked out.")
+            if WindowPicker.isAvailable {
+                PickWindowButton(state: state)
+                    .buttonStyle(OBTextButton(accent: true))
+                    .obControl(PickWindowButton.label, hint: PickWindowButton.hint)
+            }
         }
     }
 

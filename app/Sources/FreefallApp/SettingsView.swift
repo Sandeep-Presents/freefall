@@ -250,6 +250,12 @@ struct SettingsView: View {
                         Text("Pick an app").tag("")
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
+                    if WindowPicker.isAvailable {
+                        LabeledContent("Or click its window") {
+                            PickWindowButton(state: state)
+                                .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
+                        }
+                    }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen

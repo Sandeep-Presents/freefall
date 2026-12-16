@@ -522,6 +522,14 @@ final class AppState: ObservableObject {
         return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    /// "Pick a window…": share the app that owns the picked window, in Private
+    /// mode. `value` is what the app list would store for it (PrivateAppPick).
+    func sharePickedApp(_ value: String) {
+        guard !value.isEmpty else { return }
+        privateApp = value
+        captureMode = .app
+    }
+
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }
