@@ -32,6 +32,7 @@ import shutil
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -616,6 +617,20 @@ def _fmt(v, nd=0):
 
 
 async def bench_live(args, cfg: Config) -> int:
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if not modes or set(modes) - {"live", "planner"} or len(modes) != len(set(modes)):
+        print("bench live: --modes must list live, planner, or both without repeats", file=sys.stderr)
+        return 2
+    if args.runs <= 0:
+        print("bench live: --runs must be positive", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("bench live: --timeout must be finite and positive", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.pause) or args.pause < 0:
+        print("bench live: --pause must be finite and nonnegative", file=sys.stderr)
+        return 2
+
     root = Path(__file__).resolve().parents[2]
     freefall = Path(args.freefall or root / "app/build/freefall-client")
     fixture = Path(args.fixture or root / "app/build/FixtureApp.app")
@@ -645,7 +660,6 @@ async def bench_live(args, cfg: Config) -> int:
     bench.planner_scripts = await bench.calibrate() if args.planner.startswith("fake:fixture") else []
     await bench.start_brain()
     results: list[RunResult] = []
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     tripped = None
     try:
         for i in range(1, args.runs + 1):

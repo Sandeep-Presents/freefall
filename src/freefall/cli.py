@@ -1144,7 +1144,7 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
-    if args.target == "live" and sys.platform == "win32":
+    if args.target == "live" and sys.platform != "darwin":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
     if args.target == "live":
