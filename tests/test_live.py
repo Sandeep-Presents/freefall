@@ -898,13 +898,14 @@ def test_live_act_blocks_another_turn_until_it_finishes():
         entered = asyncio.Event()
         release = asyncio.Event()
 
-        async def fresh():
+        async def fresh(*, reject_new_hold):
+            assert reject_new_hold
             entered.set()
             await release.wait()
 
         s.fresh = fresh
         first = asyncio.create_task(s.live_act(["press escape"]))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 3)
         assert s.acting
         second = await s.live_act(["press tab"])
         with pytest.raises(ValueError, match="busy"):
