@@ -354,6 +354,12 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _copy_size_error(w: int, h: int) -> str | None:
+    if w < MIN_COPY_PX or h < MIN_COPY_PX:
+        return f"copy needs W and H of at least {MIN_COPY_PX}"
+    return None
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -363,6 +369,10 @@ def parse_line(
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
     """
+    return _parse_line(line, width=width, height=height, index=index, elements=elements, grid=False)
+
+
+def _parse_line(line: str, *, width: int | None, height: int | None, index: int, elements, grid: bool) -> Parsed | None:
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
         return None
@@ -494,8 +504,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("copy needs X Y W H")
-        if v[2] < MIN_COPY_PX or v[3] < MIN_COPY_PX:
-            return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
+        if not grid and (reason := _copy_size_error(v[2], v[3])):
+            return bad(reason)
         if not in_bounds(v[0], v[1]):
             return bad("copy region starts outside screenshot")
         return Command("copy", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
@@ -619,6 +629,8 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
             a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
     if cmd.verb in RECT_VERBS:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
+        if cmd.verb == "copy" and (reason := _copy_size_error(a["w"], a["h"])):
+            return Rejected(cmd.as_written, reason, cmd.index)
     if cmd.verb == "circle":
         a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
     out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
@@ -674,7 +686,7 @@ class LineParser:
             line = rest
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
+            p = _parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements, grid=True)
             if isinstance(p, Command):
                 p = grid_to_frame(p, self.width, self.height)
         else:

@@ -92,6 +92,32 @@ def test_drag_inspect_and_scroll_conversion():
     assert c.raw == "click 436 288 right x2"
 
 
+def test_grid_copy_rejects_a_region_too_small_in_pixels():
+    line = "copy 100 100 20 10"  # 26 x 7 pixels
+    first, bad = parse_all("click 500 500\n" + line, width=1280, height=720, space=NORM1000)
+    assert first.index == 0
+    assert isinstance(bad, Rejected) and "at least 8" in bad.reason, bad
+    assert bad.raw == line and bad.index == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [("copy 100 100 20 11", "copy 128 72 26 8"), ("copy 100 100 7 20", "copy 128 72 9 14")],
+)
+def test_grid_copy_accepts_regions_at_least_eight_pixels_across(line, expected):
+    region = one(line, 1280, 720)
+    assert region.raw == expected and region.as_written == line
+    parsed = parse_line(region.raw, width=1280, height=720)
+    assert isinstance(parsed, Command) and parsed.args == region.args
+
+
+def test_pixel_copy_still_rejects_a_seven_pixel_width():
+    line = "copy 100 100 7 20"
+    assert isinstance(parse_line(line), Rejected)
+    (bad,) = parse_all(line, width=1280, height=720, space=PIXELS)
+    assert isinstance(bad, Rejected)
+
+
 @pytest.mark.parametrize("tool", ["pen", "marker"])
 def test_grid_ink_tracks_the_same_path_as_absolute_points(tool):
     # A single grid step is less than half a pixel on this crop.
