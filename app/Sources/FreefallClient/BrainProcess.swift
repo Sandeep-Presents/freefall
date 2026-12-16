@@ -126,6 +126,13 @@ public final class BrainProcess {
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
+        // Rotate the previous brain's log to brain.log.1 instead of truncating
+        // it: the run that just failed stays readable after a restart (#119).
+        if FileManager.default.fileExists(atPath: log.path) {
+            let rotated = log.appendingPathExtension("1")
+            try? FileManager.default.removeItem(at: rotated)
+            try? FileManager.default.moveItem(at: log, to: rotated)
+        }
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         if let h = try? FileHandle(forWritingTo: log) {
             p.standardOutput = h

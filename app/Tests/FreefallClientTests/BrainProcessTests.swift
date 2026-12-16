@@ -103,6 +103,24 @@ import Testing
         #expect(!b.running)
     }
 
+    /// A restart keeps the previous brain's log as brain.log.1 instead of
+    /// erasing it: the run that just failed stays readable (#119).
+    @Test func restartRotatesThePreviousLog() throws {
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: "/usr/bin/false")
+        b.bundlePath = "/nonexistent/app/build/Freefall.app"
+        b.logURL = scratchLog("rotate")
+        b.startTimeout = 5
+        try "the previous brain's last words".write(to: b.logURL, atomically: true, encoding: .utf8)
+        _ = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
+        let rotated = b.logURL.appendingPathExtension("1")
+        #expect(try String(contentsOf: rotated, encoding: .utf8) == "the previous brain's last words")
+        // The new brain still gets a fresh owner-only log.
+        let attrs = try FileManager.default.attributesOfItem(atPath: b.logURL.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+        #expect(b.logTail() != "the previous brain's last words")
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.logURL = scratchLog("foreign")
