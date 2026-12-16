@@ -307,6 +307,7 @@ class Session:
         self.unattended = False  # True while a scheduled run owns the turn
         # Wall clock for schedules; tests replace it with a fixed datetime.
         self.wall_now = lambda: datetime.now().astimezone()
+        self._ticker = None  # schedules ticker task (#140), started on first schedules.set
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -672,6 +673,14 @@ class Session:
                 # A schedule for a routine that vanished is dropped with it.
                 keep = set(catalog)
                 self.scheduled_last = {k: v for k, v in self.scheduled_last.items() if k in keep}
+                self._ensure_schedule_ticker()
+            case "schedules.check":
+                # The app's timer nudging the brain (#140): run the same due
+                # check the ticker runs. Empty data; never starts anything
+                # beyond what schedules already allow.
+                if "routines" not in self.capabilities:
+                    raise ValueError("routines unavailable")
+                await self.check_schedules()
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -969,6 +978,38 @@ class Session:
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
+    def _awake_unlocked(self) -> bool:
+        """True only on a fresh client.state saying the Mac is awake and
+        unlocked (#140). Absent/stale/false all mean: do not start an
+        unattended run. Local sessions (no client) count as awake: the
+        user is at the terminal that started the brain."""
+        if self.local:
+            return True
+        if self.state.get("awake") is not True:
+            return False
+        return time.monotonic() - self.state_t <= 60.0
+
+    async def _schedule_ticker(self):
+        """Brain-side ticker (#140): check due schedules every 30 s so a
+        client that never sends schedules.check still gets its runs.
+        Started lazily on the first routines.set that carries schedules;
+        cancelled on close."""
+        try:
+            while True:
+                await asyncio.sleep(30.0)
+                if self.schedules and not self.stopping:
+                    with suppress(Exception):
+                        await self.check_schedules()
+        except asyncio.CancelledError:
+            raise
+
+    def _ensure_schedule_ticker(self):
+        if self.schedules and (getattr(self, "_ticker", None) is None or self._ticker.done()):
+            try:
+                self._ticker = asyncio.get_running_loop().create_task(self._schedule_ticker())
+            except RuntimeError:
+                self._ticker = None  # no loop (unit construction): wire checks still work
+
     async def check_schedules(self, now=None):
         """Start due scheduled routines; report missed ones once (#140).
 
@@ -997,8 +1038,8 @@ class Session:
                 "Run it from History when ready.",
             )
         for schedule in due_routines(self.schedules, now, self.scheduled_last):
-            if self.turn_busy():
-                continue  # inside grace: the next check starts it, or reports it missed
+            if self.turn_busy() or not self._awake_unlocked():
+                continue  # inside grace: a later check starts it, or reports it missed
             moment = schedule._moment(now.date(), now.tzinfo)
             self.scheduled_last[schedule.routine] = moment
             mode = "dry-run" if schedule.first_run_dry_run else None
@@ -1386,6 +1427,10 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if getattr(self, "_ticker", None) is not None and not self._ticker.done():
+                self._ticker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._ticker
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

@@ -39,6 +39,9 @@ async def scheduled_app(tmp_path, monkeypatch, *, mode="background", schedules, 
             routines=[dict(name="weekly report", plan=plan)],
             schedules=schedules,
         )
+        # The Mac reports itself awake+unlocked (client.state #140 gate);
+        # tests for the locked path override this afterwards.
+        await client.receive("client.state", held=[], pointer={"x": 0, "y": 0}, awake=True, frontmost_app="FixtureApp")
         yield client
         for event in client.events:
             assert not errors(event), errors(event)
@@ -160,5 +163,37 @@ def test_unattended_confirmation_times_out_to_no(tmp_path, monkeypatch):
             assert asks and asks[0]["countdown_s"] == 1  # the unattended countdown
             # The send step was refused (no), so the routine did not complete it.
             assert client.session.unattended is False
+
+    asyncio.run(run())
+
+
+def test_schedules_check_wire_event_starts_a_due_run(tmp_path, monkeypatch):
+    async def run():
+        async with scheduled_app(
+            tmp_path, monkeypatch, schedules=[dict(routine="weekly report", time="09:00", days=[0])]
+        ) as client:
+            client.session.wall_now = lambda: MONDAY_0905
+            await client.receive("schedules.check")
+            await finish(client)
+            assert client.data("task.updated")[-1]["origin"] == "scheduled"
+
+    asyncio.run(run())
+
+
+def test_locked_mac_defers_then_reports_missed(tmp_path, monkeypatch):
+    async def run():
+        async with scheduled_app(
+            tmp_path, monkeypatch, schedules=[dict(routine="weekly report", time="09:00", days=[0])]
+        ) as client:
+            # Screen locked: client.state says not awake.
+            await client.receive(
+                "client.state", held=[], pointer={"x": 0, "y": 0}, awake=False, frontmost_app="FixtureApp"
+            )
+            assert await client.session.check_schedules(MONDAY_0905) == []  # deferred, inside grace
+            assert not client.commands
+            # Still locked past grace: reported missed once, never run late.
+            assert await client.session.check_schedules(MONDAY_0930) == []
+            missed = [e for e in client.events if e["type"] == "error" and e["data"]["code"] == "schedule_missed"]
+            assert len(missed) == 1 and not client.commands
 
     asyncio.run(run())
