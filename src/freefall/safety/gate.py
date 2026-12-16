@@ -568,12 +568,14 @@ SAFE_COMBOS = [
 ]
 # Windows and Linux use these (the session's platform; ctrl is "control",
 # alt "option", the Windows or Super key "cmd" after normalize_key).
-WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")] + [
+# Ctrl+Z is a safe navigation shortcut on Linux only; Windows keeps the risk check.
+WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "r", "tab", "=", "+", "-")] + [
     {"shift", "tab"},
     {"option", "tab"},
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
+LINUX_SAFE_COMBOS = WINDOWS_SAFE_COMBOS + [{"control", "z"}]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -771,7 +773,13 @@ class SafetyGate:
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
-        self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+        self.safe_combos = (
+            SAFE_COMBOS
+            if self.platform == "macos"
+            else LINUX_SAFE_COMBOS
+            if self.platform == "linux"
+            else WINDOWS_SAFE_COMBOS
+        )
 
     @property
     def typed_line(self) -> str:

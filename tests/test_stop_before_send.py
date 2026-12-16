@@ -479,8 +479,13 @@ class LabelSession:
         self.posted: list[dict] = []
         self.acted: list = []
         self.action_times: list = []
+        self.journal: list = []
+        self.undoing = False
 
     def validate_mode(self, mode):
+        pass
+
+    def note_action(self, cmd, via=None):
         pass
 
     async def label(self, value):

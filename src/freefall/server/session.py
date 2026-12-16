@@ -28,7 +28,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import ELEMENT_VERBS, MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
@@ -46,6 +46,12 @@ HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+JOURNAL_KEEP = 8  # acknowledged acting lines kept for "undo that"
+UNDO_WINDOW_S = 45.0  # "undo that" only takes back typing this recent
+# How the client says text was entered. ax-value writes the field value
+# directly, which an app's own undo may not take back; missing or unknown
+# methods also fail closed.
+UNDO_VIA = frozenset({"ax-insert", "pid-events", "hid-events"})
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
@@ -332,6 +338,8 @@ class Session:
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.journal = []  # recent acting lines for "undo that": verb, app, mode, undoable, why, t
+        self.undoing = False  # while "undo that" posts its own press, not journaled
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -698,12 +706,17 @@ class Session:
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
                 # A report without ax_focus means nothing is focused (or the
-                # client cannot tell): never keep an older focus.
+                # client cannot tell): never keep an older focus. The same
+                # holds for frontmost_app: Private mode hides another app in
+                # front by omitting it, so a stale name must not stay.
                 # Checked first: a malformed hold rejects the whole report,
                 # never half of it.
                 self.note_frames_held(d.get("frames_held"))
                 self.state.pop("ax_focus", None)
+                self.state.pop("frontmost_app", None)
                 self.state.update(d)
+                if not (isinstance(self.state.get("frontmost_app"), str) and self.state["frontmost_app"].strip()):
+                    self.state.pop("frontmost_app", None)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
@@ -718,6 +731,7 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                self.journal.clear()  # the user took over: do not undo across their input
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -1144,6 +1158,113 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
+    def frontmost_app(self):
+        name = self.state.get("frontmost_app")
+        return name if isinstance(name, str) and name.strip() else None
+
+    def action_app(self, cmd, mode):
+        """The app an acknowledged acting line went to, or None when unknown.
+
+        Element lines always use the bound target app. Background mode aims at
+        the bound target app even when another app is in front. Drive posts
+        system input, so it lands in the app the client reports in front.
+        """
+        if cmd.verb in ELEMENT_VERBS and self.target_app:
+            return self.target_app
+        if mode == "drive":
+            return self.frontmost_app()
+        if mode == "background":
+            return self.target_app
+        return self.target_app or self.frontmost_app()
+
+    @staticmethod
+    def same_recipient(a, b):
+        """Conservative app identity match: case-insensitive names, .app/.exe
+        suffix ignored, or a bundle id against its last component."""
+        if not isinstance(a, str) or not isinstance(b, str):
+            return False
+
+        def aliases(name):
+            x = name.strip().casefold()
+            if not x:
+                return set()
+            out = {x}
+            for suffix in (".app", ".exe"):
+                if x.endswith(suffix):
+                    out.add(x[: -len(suffix)])
+            if "." in x:
+                out.add(x.rsplit(".", 1)[-1])
+            return out
+
+        return bool(aliases(a) & aliases(b))
+
+    def note_action(self, cmd, via=None):
+        """Remember one acknowledged acting line for "undo that"."""
+        verb = cmd.verb
+        text = cmd.args.get("text") if verb in {"type", "el_type"} else None
+        if verb not in {"type", "el_type"}:
+            why = f"I cannot undo that: the last action was {verb}, and only typing can be taken back."
+        elif not isinstance(text, str) or not text:
+            why = "I cannot undo that: there was no typed text to take back."
+        elif "\n" in text or "\r" in text:
+            why = "I cannot undo that: the typing included a line break, which may have sent or confirmed something."
+        elif via == "ax-value":
+            why = "I cannot undo that: the text was written straight into the field, so the app's undo may not take it back."
+        elif via not in UNDO_VIA:
+            why = "I cannot undo that: I do not know how the text was entered."
+        else:
+            why = ""
+        self.journal.append(
+            dict(
+                verb=verb,
+                app=self.action_app(cmd, self.mode),
+                mode=self.mode,
+                via=via if isinstance(via, str) else None,
+                undoable=not why,
+                why=why,
+                t=self.clock.now(),
+            )
+        )
+        del self.journal[:-JOURNAL_KEEP]
+
+    def undo_plan(self):
+        """Lines for "undo that" and the journal entry they take back, or None."""
+        if not self.journal:
+            return [f"say {quote('Nothing to undo yet.')}"], None
+        entry = self.journal[-1]
+        if not entry["undoable"]:
+            return [f"say {quote(entry['why'])}"], None
+        age = self.clock.now() - entry["t"]
+        if age < 0 or age > UNDO_WINDOW_S:
+            text = f"I cannot undo that: the typing was more than {int(UNDO_WINDOW_S)} seconds ago."
+            return [f"say {quote(text)}"], None
+        app = entry["app"]
+        if not app:
+            text = "I cannot undo that: I do not know which app got the last edit."
+            return [f"say {quote(text)}"], None
+        # In dry-run nothing is posted, but still validate against where the
+        # recorded edit went so the plan matches what a live undo would do.
+        mode = self.mode if self.mode in ("background", "drive") else entry["mode"]
+        if mode == "background":
+            now_app = self.target_app
+            if not now_app:
+                text = "I cannot undo that: I do not know which app this would type into."
+                return [f"say {quote(text)}"], None
+            if not self.same_recipient(app, now_app):
+                text = f"I cannot undo that: the last edit was in {app}, and this session is bound to {now_app}."
+                return [f"say {quote(text)}"], None
+        elif mode == "drive":
+            now_app = self.frontmost_app()
+            if not now_app:
+                text = "I cannot undo that: I cannot tell which app is in front now."
+                return [f"say {quote(text)}"], None
+            if not self.same_recipient(app, now_app):
+                text = f"I cannot undo that: the last edit was in {app}, and {now_app} is in front now."
+                return [f"say {quote(text)}"], None
+        # dry-run / guide never post input; plan the same press through the gate
+        intent = instant.match("undo", platform=self.platform)
+        return instant.plan(intent, 1, 1), entry
+
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
@@ -1159,9 +1280,21 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                undo_entry = None
+                if intent.undo:
+                    lines, undo_entry = self.undo_plan()
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines)
+                if undo_entry is not None and self.mode != "dry-run":
+                    # Once per request: consume before posting, so a lost ack
+                    # cannot make the shortcut press twice or walk further back.
+                    self.journal.clear()
+                self.undoing = undo_entry is not None
+                try:
+                    await b.raw(lines)
+                finally:
+                    self.undoing = False
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1422,6 +1555,8 @@ class Session:
         self.stopping = True
         try:
             cancelled = []
+            if notify:
+                self.journal.clear()  # a stop ends the undo context too
             tools = []
             self.drop_audio()
             self.audio_overflow = False
