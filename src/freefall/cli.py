@@ -1043,6 +1043,9 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if args.voice_file is not None and not args.voice_file.strip():
+        print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
+        return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
