@@ -120,6 +120,16 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 KEYLESS_VENDORS = {"openai-compatible"}
 
 
+def _json_object(resp: httpx.Response, label: str) -> dict:
+    try:
+        data = resp.json()
+    except ValueError:
+        raise RuntimeError(f"{label} returned invalid JSON") from None
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{label} returned unexpected JSON")
+    return data
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
@@ -157,7 +167,7 @@ class OpenAITranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return (_json_object(resp, "STT").get("text") or "").strip()
 
 
 class GeminiTranscription:
@@ -207,11 +217,15 @@ class GeminiTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        candidates = _json_object(resp, "STT").get("candidates", [])
+        if not isinstance(candidates, list):
+            return ""
         parts = [
             part.get("text", "")
-            for cand in resp.json().get("candidates", [])
-            for part in cand.get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
+            for cand in candidates
+            if isinstance(cand, dict)
+            for part in (cand.get("content") or {}).get("parts", [])
+            if isinstance(part, dict) and part.get("text") and not part.get("thought")
         ]
         return "".join(parts).strip()
 
@@ -284,7 +298,7 @@ class LocalWhisper(OpenAITranscription):
             raise RuntimeError(f"local speech-to-text answered with a redirect (HTTP {resp.status_code}); refused")
         if resp.status_code >= 400:
             raise RuntimeError(f"local STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return (_json_object(resp, "local STT").get("text") or "").strip()
 
 
 async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
@@ -358,7 +372,7 @@ class DeepSeekTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return (_json_object(resp, "STT").get("text") or "").strip()
 
 
 class FakeSTT:
