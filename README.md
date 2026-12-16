@@ -306,11 +306,54 @@ command = "freefall"
 args = ["mcp"]
 ```
 
-Cursor (`.cursor/mcp.json`):
+Cursor (`.cursor/mcp.json`), Claude Desktop (`claude_desktop_config.json`) and Windsurf (`~/.codeium/windsurf/mcp_config.json`) share the same shape:
 
 ```json
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
+
+VS Code (`.vscode/mcp.json`):
+
+```json
+{ "servers": { "freefall": { "type": "stdio", "command": "freefall", "args": ["mcp"] } } }
+```
+
+Zed (`~/.config/zed/settings.json`):
+
+```json
+{ "context_servers": { "freefall": { "command": { "path": "freefall", "args": ["mcp"] } } } }
+```
+
+Goose (`~/.config/goose/config.yaml`):
+
+```yaml
+extensions:
+  freefall:
+    type: stdio
+    cmd: freefall
+    args: ["mcp"]
+    enabled: true
+```
+
+Continue (`~/.continue/config.yaml`):
+
+```yaml
+mcpServers:
+  - name: freefall
+    command: freefall
+    args: ["mcp"]
+```
+
+A client that speaks streamable HTTP can use the HTTP server instead; set `FREEFALL_MCP_TOKEN`, run `freefall mcp --http 127.0.0.1:8766`, and send the token on every request. VS Code:
+
+```json
+{ "servers": { "freefall": { "type": "http", "url": "http://127.0.0.1:8766/mcp",
+    "headers": { "Authorization": "Bearer <FREEFALL_MCP_TOKEN>" } } } }
+```
+
+Every client gets the same tools through the same safety gate: dry-run only without a connected app, and sends, deletes, purchases and credentials still ask first.
+
+The `server.json` at the repo root is the manifest for the official MCP registry. To publish, a maintainer uploads a PyPI package (the identifier `freefall-agent`; `freefall` is taken by an unrelated project) whose install puts the `freefall` command on PATH, keeps `version` in `server.json` in step with it, then runs `mcp-publisher publish` from the repo root.
 
 Tools:
 
