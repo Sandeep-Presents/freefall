@@ -8,6 +8,7 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Tamil / Tanglish exact phrases, see instant_ta.py: keela scroll pannu, pinnadi po, undo pannu)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
@@ -37,6 +38,7 @@ from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
+from .instant_ta import to_english as _tamil_to_english
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -338,6 +340,13 @@ def match(
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+
+    # Tamil and Tanglish: an exact phrase becomes the English phrase it means
+    # and runs through the grammar above, so the same rules apply. English
+    # always matches first; the check on `low` keeps this to one level.
+    english = _tamil_to_english(s)
+    if english is not None and english != low:
+        return match(english, last_scroll=last_scroll, now=now, platform=platform, app=app)
     return None
 
 
