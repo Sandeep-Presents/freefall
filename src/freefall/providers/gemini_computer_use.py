@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
+from ..redact import redact
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .gemini import _drop_thinking_for_retry, default_thinking
@@ -253,7 +254,7 @@ def action_to_lines(
 
     if action in {"type", "type_text_at"}:
         lines: list[str] = []
-        if "x" in data and "y" in data:
+        if "x" in data or "y" in data:
             pt = _extract_xy(data, width, height)
             if pt is None:
                 return [_unsupported_say(action, data, "invalid x/y for type")]
@@ -276,12 +277,24 @@ def action_to_lines(
         norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
         if norm is None:
             return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"press {norm}"]
+        # `press +` is rejected by `parse_combo`; emit the alias `plus` so it round-trips.
+        return [f"press {'plus' if norm == '+' else norm}"]
 
     if action in {"hotkey", "key_combination"}:
         raw_keys = data.get("keys")
         if isinstance(raw_keys, str):
-            parts = [p for p in raw_keys.split("+") if p]
+            text = raw_keys.strip()
+            if text == "+":
+                parts = ["+"]
+            elif text:
+                parts = [p.strip() for p in text.split("+")]
+                # Trailing "++" means "+" as the final key (e.g. "Control++").
+                if len(parts) >= 2 and parts[-1] == "" and parts[-2] == "":
+                    parts = parts[:-2] + ["+"]
+                if any(not p for p in parts):
+                    return [_unsupported_say(action, data, f"invalid keys {raw_keys!r}")]
+            else:
+                parts = []
         elif isinstance(raw_keys, list):
             parts = [str(p) for p in raw_keys]
         else:
@@ -293,7 +306,7 @@ def action_to_lines(
             norm = normalize_gemini_key(p)
             if norm is None:
                 return [_unsupported_say(action, data, f"unknown key {p!r} in {raw_keys!r}")]
-            normalized.append(norm)
+            normalized.append("plus" if norm == "+" else norm)
         return [f"press {'+'.join(normalized)}"]
 
     if action == "key_down":
@@ -491,9 +504,13 @@ class GeminiComputerUseProvider:
                 async for event in sse_json(
                     url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
                 ):
-                    if "error" in event:
-                        status = event["error"].get("status") or event["error"].get("code") or "unknown"
-                        raise ProviderError(f"Gemini Computer Use error: {status}")
+                    err = event.get("error")
+                    if err is not None:
+                        if isinstance(err, Mapping):
+                            status = err.get("status") or err.get("code") or err.get("message") or "unknown"
+                        else:
+                            status = str(err) or "unknown"
+                        raise ProviderError(f"Gemini Computer Use error: {redact(str(status))[:200]}")
 
                     usage = event.get("usageMetadata")
                     if isinstance(usage, Mapping):
@@ -502,10 +519,25 @@ class GeminiComputerUseProvider:
                         if usage.get("candidatesTokenCount") is not None:
                             self.timing.output_tokens = usage.get("candidatesTokenCount")
 
-                    for cand in event.get("candidates", ()):
-                        parts = cand.get("content", {}).get("parts", ())
+                    candidates = event.get("candidates")
+                    if not candidates:
+                        feedback = event.get("promptFeedback")
+                        if isinstance(feedback, Mapping) and feedback.get("blockReason"):
+                            raise ProviderError(f"Gemini Computer Use blocked prompt: {feedback['blockReason']}")
+                        continue
+
+                    if not isinstance(candidates, list):
+                        continue
+
+                    for cand in candidates:
+                        if not isinstance(cand, Mapping):
+                            continue
+                        content = cand.get("content")
+                        parts = content.get("parts") if isinstance(content, Mapping) else None
+                        if not isinstance(parts, list):
+                            continue
                         for part in parts:
-                            if part.get("thought"):
+                            if not isinstance(part, Mapping) or part.get("thought"):
                                 continue
                             fc = part.get("functionCall") or part.get("function_call")
                             if isinstance(fc, Mapping):
