@@ -64,6 +64,12 @@ def test_integer_is_accepted_for_a_float_field(tmp_path):
     assert cfg.fps == 4.0 and isinstance(cfg.fps, float)
 
 
+@pytest.mark.parametrize("value", ["true", '"90"', "0", "-1", "nan", "inf"])
+def test_ollama_read_timeout_must_be_positive_and_finite(tmp_path, value):
+    with pytest.raises(ValueError, match=r"ollama\.read_timeout_s"):
+        load_config(write(tmp_path, f"[ollama]\nread_timeout_s = {value}\n"))
+
+
 def test_valid_values_still_load(tmp_path):
     cfg = load_config(
         write(
